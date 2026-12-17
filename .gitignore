@@ -18,8 +18,9 @@
 *.synctex.gz
 *.xdv
 
-# Python
+# Python, caches & backups
 /.venv/
 /.cache/
 __pycache__/
 *.pyc
+*.bak*

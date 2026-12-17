@@ -20,6 +20,7 @@ The repository pairs reusable LaTeX, Python, and agent-skill infrastructure (`ma
 - `.cache/references/` *(gitignored via `/.cache/`)*: Persistent local cache of Marker-converted Markdown files (`<pdf-stem>/<pdf-stem>.md`).
 - `skills-lock.json` & `.agents/skills/` *(installed dirs gitignored via `**/skills/`)*: Declared and installed research, writing, and editing skills.
 - `pyproject.toml`, `uv.lock`, `.python-version`, `.venv/` *(gitignored)*: Python 3.12 + `uv` environment providing `marker-pdf` in the `pdf` dependency group.
+- `setup.sh`, `setup.ps1`, `scripts/verify_env.py`: Cross-platform environment bootstrap and verification scripts.
 - `build/` *(gitignored)*: Compilation outputs (`main.pdf` and LaTeX/Biber intermediates).
 
 ## 2. Skills & Task Routing
@@ -104,7 +105,9 @@ Python tooling is managed with `uv` (`marker-pdf` lives under `[dependency-group
 
 ## 8. Validation & Git Hygiene
 
-- **Git hygiene**: `.gitignore` excludes `**/skills/`, `/references/*.pdf`, `/build/`, LaTeX/Biber intermediates (`*.aux`, `*.bcf`, `*.bbl`, `*.blg`, `*.fls`, `*.fdb_latexmk`, `*.log`, `*.out`, `*.run.xml`, `*.synctex.gz`, `*.xdv`), `/.venv/`, `/.cache/`, `__pycache__/`, and `*.pyc`. Remove any temporary `.bak` or scratch audit files outside `.cache/` before committing.
+- **Git hygiene**: `.gitignore` excludes `**/skills/`, `/references/*.pdf`, `/build/`, LaTeX/Biber intermediates (`*.aux`, `*.bcf`, `*.bbl`, `*.blg`, `*.fls`, `*.fdb_latexmk`, `*.log`, `*.out`, `*.run.xml`, `*.synctex.gz`, `*.xdv`), `/.venv/`, `/.cache/`, `__pycache__/`, `*.pyc`, and `*.bak*`. Remove any temporary `.bak` or scratch audit files outside `.cache/` before committing.
+- **Provisioned authoring utilities**: Bootstrapped environments include `chktex` (LaTeX linting), `latexindent` (formatting), `pandoc`, Poppler (`pdfinfo`, `pdftotext`), `gs` (Ghostscript), `inkscape`, and `rg` (Ripgrep). Invoke Python utilities via `uv run --no-sync ...` (or `uv run --group pdf ...`) without requiring manual `.venv` activation.
 - **Validation after edits**:
   1. For Persian prose edits, run Virastar review/checks (`uv run --no-sync python .agents/skills/virastar/scripts/audit_virastar.py --root main.tex` alongside `virastar/SKILL.md` review).
-  2. For `.tex` or `.bib` edits, run `latexmk` and inspect `build/main.log` and `build/main.blg` to confirm exit code `0`, zero missing glyph warnings (`\tracinglostchars=2`), zero undefined references/citations, zero overfull `\hbox`es, zero Biber errors/warnings, and clean pagination around `\clearpage`, two-column floats (`figure*`/`table*`), and `\paperbibliography`.
+  2. For `.tex` or `.bib` edits, run `latexmk` (optionally `chktex main.tex`) and inspect `build/main.log` and `build/main.blg` to confirm exit code `0`, zero missing glyph warnings (`\tracinglostchars=2`), zero undefined references/citations, zero overfull `\hbox`es, zero Biber errors/warnings, and clean pagination around `\clearpage`, two-column floats (`figure*`/`table*`), and `\paperbibliography`.
+  3. To verify the complete workspace environment end-to-end, run `uv run --no-sync python scripts/verify_env.py`.

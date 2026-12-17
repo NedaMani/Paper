@@ -17,6 +17,26 @@ with LaTeX.
 - Academic figures, tables, and equations
 - XeLaTeX compilation
 
+## Quick Start
+
+Clone the repository and run the one-command bootstrap script for your platform:
+
+- **Linux (Ubuntu, Debian, Fedora, Arch) & macOS**:
+  ```bash
+  ./setup.sh
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  .\setup.ps1
+  ```
+
+The setup script installs full TeX Live (or MacTeX on macOS), `uv` with the locked Python/Marker environment and models, Node.js LTS with all skills from `skills-lock.json`, and supporting tools (`pandoc`, Poppler, Ghostscript, Inkscape, `chktex`, `latexindent`, `ripgrep`), then runs `scripts/verify_env.py` and `latexmk`.
+
+After setup completes:
+
+- Open your preferred AI agent harness in the repository root.
+- Compile the manuscript anytime with `latexmk` (output written to `build/main.pdf`).
+
 ## License
 The source code and LaTeX configuration are available under the [MIT License](LICENSE).
 
