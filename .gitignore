@@ -1,5 +1,5 @@
 # PDF Sources
-/sources/*.pdf
+/references/*.pdf
 
 # LaTeX
 /build/
