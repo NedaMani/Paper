@@ -1,0 +1,54 @@
+{
+  "skills": {
+    "nature-paper-xray": {
+      "commit": "53cecc0d65c9a0113bd34e00e1e0567c8c38f60e",
+      "computedHash": "2dac68d93f6c15c1093d3aef227a3dedf12e31c1e27739d68953e877e4ef6b28",
+      "skillPath": "skills/nature-paper-xray/SKILL.md",
+      "source": "Yuan1z0825/nature-skills",
+      "sourceType": "github"
+    },
+    "nature-writing": {
+      "commit": "53cecc0d65c9a0113bd34e00e1e0567c8c38f60e",
+      "computedHash": "ebf251effcc35da9c9417a47807175ad917a7fcf17335f0dbd8ea0e6ed108e00",
+      "skillPath": "skills/nature-writing/SKILL.md",
+      "source": "Yuan1z0825/nature-skills",
+      "sourceType": "github"
+    },
+    "peer-review": {
+      "commit": "157fc7be3a4b6784821be0b58fa19d69b26990e0",
+      "computedHash": "b626fbbbb2de1eabc016c9426481a7abfb87d76753fd41fd5b143a26d8059ca1",
+      "skillPath": "skills/peer-review/SKILL.md",
+      "source": "K-Dense-AI/scientific-agent-skills",
+      "sourceType": "github"
+    },
+    "research-lookup": {
+      "commit": "157fc7be3a4b6784821be0b58fa19d69b26990e0",
+      "computedHash": "ca06cbaa55377814fa9a74e947a21b874df5cef07597666e43778393b086894b",
+      "skillPath": "skills/research-lookup/SKILL.md",
+      "source": "K-Dense-AI/scientific-agent-skills",
+      "sourceType": "github"
+    },
+    "scientific-brainstorming": {
+      "commit": "157fc7be3a4b6784821be0b58fa19d69b26990e0",
+      "computedHash": "9f93ff25f1d40696078583e466e4da84de108404de037b937a28d92edf464c36",
+      "skillPath": "skills/scientific-brainstorming/SKILL.md",
+      "source": "K-Dense-AI/scientific-agent-skills",
+      "sourceType": "github"
+    },
+    "scientific-critical-thinking": {
+      "commit": "157fc7be3a4b6784821be0b58fa19d69b26990e0",
+      "computedHash": "a79ae9c13bfd7fc39770c4500ee4b2ecf2808c1d77e4561071bee6f166efd1ec",
+      "skillPath": "skills/scientific-critical-thinking/SKILL.md",
+      "source": "K-Dense-AI/scientific-agent-skills",
+      "sourceType": "github"
+    },
+    "virastar": {
+      "commit": "04937f4f0c7946db6aca40ccc976a218537883a5",
+      "computedHash": "febbc301f6ddcdf04ac80a9ec1ca2f009453af76629d97c8c36cc2861416ee72",
+      "skillPath": "SKILL.md",
+      "source": "mhyrzt/virastar",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
