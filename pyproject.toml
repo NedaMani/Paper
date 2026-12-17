@@ -1,10 +1,4 @@
-[project]
-name = "files"
-version = "0.1.0"
-requires-python = ">=3.12,<3.13"
-dependencies = []
-
-[project.optional-dependencies]
+[dependency-groups]
 pdf = [
     "marker-pdf>=2.2.1",
 ]
