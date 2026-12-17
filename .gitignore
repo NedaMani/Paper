@@ -1,4 +1,7 @@
-/sources/
+# PDF Sources
+/sources/*.pdf
+
+# LaTeX
 /build/
 *.aux
 *.bcf
@@ -11,3 +14,9 @@
 *.run.xml
 *.synctex.gz
 *.xdv
+
+# Python
+/.venv/
+/.cache/
+__pycache__/
+*.pyc
