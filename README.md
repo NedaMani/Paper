@@ -20,4 +20,4 @@ with LaTeX.
 ## License
 The source code and LaTeX configuration are available under the [MIT License](LICENSE).
 
-The personal information, text, and content of the resume remain my own and should not be interpreted as part of the reusable template or as permission to represent them as your own.
+The LaTeX template, configuration, and supporting tools are available for reuse under the MIT License. However, the manuscript’s original text, research findings, and scholarly contributions remain the intellectual property of the author and are not covered by this license.
