@@ -1,0 +1,12 @@
+% The local XB Zar regular face supplies Persian text and digits.
+% Simulate bold and italic because separate style files are not bundled.
+\settextfont[Path=fonts/,AutoFakeBold=2,AutoFakeSlant=0.2]{XB-Zar.ttf}
+\setdigitfont[Path=fonts/,AutoFakeBold=2,AutoFakeSlant=0.2]{XB-Zar.ttf}
+\setlatintextfont[BoldFont=lmroman10-bold.otf,ItalicFont=lmroman10-italic.otf,
+  BoldItalicFont=lmroman10-bolditalic.otf]{lmroman10-regular.otf}
+\tracinglostchars=2
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\newcommand{\english}[1]{\lr{#1}}
+\newcommand{\decimal}[1]{\lr{\persianfont #1}}
+\newcommand{\paperref}[1]{\lr{\mbox{\cite{#1}}}}

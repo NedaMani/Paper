@@ -1,0 +1,49 @@
+\begin{table*}[tp]
+\centering\footnotesize
+\caption{سنجه‌ها، فرصت تعامل و بودجهٔ واقعی در مقایسه‌های الگوریتمی استنباط فعال و یادگیری تقویتی}\label{tab:algorithms}
+\begin{tabular}{@{}P{.19\linewidth} P{.34\linewidth} P{.42\linewidth}@{}}
+\toprule
+\displayhead{آزمون و منبع} & \displayhead{سنجه و نتیجهٔ گزارش‌شده} & \displayhead{داده، دانش اولیه و زمان‌سنجی}\\
+\midrule
+ساجد و همکاران \paperref{Q3-13} &
+امتیاز بیرونی استنباط فعال و یادگیری تقویتیِ بیزی به ترتیب \decimal{۹۹٫۸۸} و \decimal{۹۹٫۷۶} در نقشهٔ ثابت و \decimal{۹۸٫۹۰} و \decimal{۶۴٫۳۹} در نقشهٔ متغیر (\lr{Q-learning}: \decimal{۶۶٫۰۸}). &
+۲۰۰ اجرای ۵۰۰ اپیزودی با تغییر نقشهٔ مشترک. عامل نخست مدل دو زمینه داشت و دنباله‌ها را هرس می‌کرد؛ عامل بیزی ۵۰ مدل را بدون زمینه نمونه می‌گرفت. مهلت تصمیم گزارش نشده است.\\
+\addlinespace
+مایستو و همکاران \paperref{Maisto2025} &
+در \lr{RockSample(7,8)}، \lr{AcT} (\decimal{۱۸٫۵۵ \(\pm\) ۴٫۳۲}) بالاتر از \lr{POMCP} (\decimal{۱۶٫۸۰}) و پایین‌تر از \lr{DESPOT} (\decimal{۲۰٫۹۳})؛ در \lr{(11,11)}، \lr{AcT} (\decimal{۱۵٫۸۴ \(\pm\) ۴٫۰۱}) پایین‌تر از \lr{POMCP} (\decimal{۱۸٫۶۴}) و \lr{DESPOT} (\decimal{۲۱٫۷۵}). &
+۱۰۰۰ اجرا با مدل معلوم و رول‌اوت ابتکاری دامنه (بدون آن و با \(\varepsilon=0.9\) به‌جای \(\varepsilon=0.4\) افت به \decimal{۶٫۱۵})؛ افزایش ضریب کاوش شاخه‌ای \(\kappa_p\) عملکرد را تضعیف کرد و ارقام رقبا از \paperref{Q3-30} نقل شده‌اند.\\
+\addlinespace
+لاوار و همکاران \paperref{Laouar2026} &
+در سه محیط بزرگ، \lr{VOIMCP} بالاترین بازده تنزیل‌یافته را گرفت و \lr{I-UCB POMCP} (آنتروپی مشاهده) پایین‌تر از \lr{PO-UCT} و \lr{Open-Loop} قرار گرفت. &
+۱۰۰۰ آزمون با بودجهٔ برابر ۱۰۰ تا ۱۰۰۰ پرس‌وجوی درختی روی سخت‌افزار مشترک، فیلتر ذره‌ای و رول‌اوت تصادفی مشترک برای تفکیک اثر قاعدهٔ انشعاب.\\
+\addlinespace
+کت و همکاران \paperref{Katt2017}؛ فریستون و همکاران \paperref{Friston2026} &
+\lr{BA-POMCP} در \lr{POSysadmin} تا پنج میلیون پارامتر ناشناخته را یاد گرفت؛ \lr{EIG} سه‌سطحی با \lr{BMR} در «سه توپ» امتیاز ۱۵۰ گرفت (در برابر \decimal{۸۹٫۲} حالت و ۵۱ بدون \lr{EIG}). &
+در \paperref{Katt2017} ترکیب سه سازوکار مقیاس‌پذیری زیر سقف پنج ثانیه برای هر کنش اعمال شد؛ در \lr{BMR} \paperref{Friston2026} محیط ایستا و بدون خط پایهٔ \lr{RL} است، در ۱۶ نَت شمارش‌ها در ۵۱۲ ضرب می‌شوند و ۱ از ۶۴ بازی قفل غلط شد.\\
+\addlinespace
+چمپیون و همکاران \paperref{Q3-19} &
+در بازتولید انتقادی \lr{dSprites}، مدل \lr{CHMM[EFE]} در \(\psi=1\) روی \decimal{-۰٫۰۲} فروپاشید و با \(\psi=1000\text{–}5000\) به \decimal{۰٫۴۷–۰٫۶۶} (و با شبکهٔ عمیق‌تر \lr{DCHMM[EFE]} به \decimal{۰٫۹۴–۰٫۹۷}) رسید. &
+مقایسهٔ ۵۰۰ هزار تکراری با معماری مشترک اما دادهٔ وابسته به انتخاب عامل و بدون مهلت زمانی برابر؛ ناهم‌خوانی کد و تعریف‌های \lr{EFE} در هشت پیاده‌سازی پیشین.\\
+\addlinespace
+میلیج \paperref{Millidge2020}؛ چانتس و همکاران \paperref{Tschantz2020} &
+در \lr{Gym} تمام‌مشاهده‌پذیر، حذف مدل گذار بی‌تأثیر بود اما حذف آنتروپی سیاست فروپاشی آورد \paperref{Millidge2020}؛ \lr{BNN+CEM} در \lr{MC} کاوش و در \lr{Pendulum/Hopper} بر \lr{DDPG} پیشی گرفت \paperref{Tschantz2020}. &
+در \paperref{Millidge2020} محیط‌ها \lr{MDP} و خطوط پایه کلاسیک‌اند (۲۰ اجرا)؛ در \paperref{Tschantz2020} هنگام بهره‌برداری در ۵ بذر، جزء معرفتی \lr{EFE} خاموش شد و روش مدل‌مبنا با \lr{DDPG} بدون‌مدل قیاس گردید.\\
+\addlinespace
+چاتال و همکاران \paperref{Catal2020}؛ اولتزهوفر \paperref{S14} &
+مدل فضاحالت عمیق در \lr{MC} و \lr{CarRacing} سریع‌تر از \lr{DQN} به هدف رسید \paperref{Catal2020}؛ \lr{VFE+ES} تکلیف \lr{Mountain Car} با مشاهدهٔ ناقص را حل کرد \paperref{S14}. &
+در \paperref{Catal2020} آموزش برون‌خط (یا ۷ نمایش انسان) با \lr{DQN} برخط از صفر سنجیده شد و کالیبراسیون \(\rho\) بین \decimal{۰٫۱} و \decimal{۰٫۰۰۰۱} ناهم‌خوان بود؛ \paperref{S14} هدف را در \(t>20\) کاشت و خط پایهٔ \lr{RL} نداشت.\\
+\addlinespace
+آک‌گول و همکاران \paperref{Q3-28} &
+برتری \lr{DAIF} در \lr{Dog-Run} (\decimal{۳۸۲٫۲۷} در برابر \decimal{۲۶۰٫۳۵} برای \lr{TD3} توزیعی) \paperref{Q3-28}. &
+\decimal{۱٫۵} میلیون تعامل با ۱۰ اجرا در \lr{DAIF} (بدون پیاده‌سازی صریح \lr{EFE})؛ مهلت تصمیم برای هر کنش گزارش نشده است.\\
+\addlinespace
+چمپیون و همکاران \paperref{Q3-17} &
+\lr{BTAI} در محیط شبکهٔ ایستا به موفقیت \decimal{۱٫۰۰} در \decimal{۷٫۸۷} ثانیه در برابر \lr{POMCP} (\decimal{۴۰٫۴۴} ثانیه) رسید. &
+ماتریس‌های معلوم و مقایسهٔ ۲۰ گسترش در برابر ۱۰۰۰ تکرار بدون هم‌ترازی گام و بدون یادگیری مدل.\\
+\addlinespace
+یه و همکاران \paperref{Q3-30}؛ ماچادو و همکاران \paperref{Machado2018}؛ آگاروال و همکاران \paperref{Agarwal2021} &
+هم‌ترازی حل‌گرهای برخط مانند \lr{DESPOT} و \lr{POMCP} \paperref{Q3-30}؛ معیار فریم و \lr{sticky actions} \paperref{Machado2018}؛ \lr{IQM} و بوت‌استرپ لایه‌ای \paperref{Agarwal2021}. &
+سقف زمانی مشترک یک ثانیه برای هر کنش در \paperref{Q3-30}، رفع خلط اپیزود–فریم و قطعیت شبیه‌ساز در \paperref{Machado2018} و جلوگیری از واژگونی رتبه در تعداد اجرای کم در \paperref{Agarwal2021}.\\
+\bottomrule
+\end{tabular}
+\end{table*}

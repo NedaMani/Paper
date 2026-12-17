@@ -1,0 +1,24 @@
+\documentclass[10pt,a4paper]{article}
+\input{config/metadata}
+% Select the compatible array release on pre-June 2026 LaTeX kernels.
+\IfFormatAtLeastTF{2026-06-01}{}{\usepackage{array}[=v2.6]}
+\input{config/packages}
+\input{config/typography}
+\input{config/layout}
+\renewcommand{\thesubsection}{\texorpdfstring{\lr{\persianfont\thesection.\arabic{subsection}}}{\thesection.\arabic{subsection}}}
+\addbibresource{bibliography/references.bib}
+
+\begin{document}
+\begin{paperfrontpage}
+\input{sections/abstract}
+\end{paperfrontpage}
+\twocolumn
+\input{sections/introduction}
+\input{sections/epistemic-boundaries}
+\input{sections/volatility-and-timescales}
+\input{sections/identifiability-and-confounds}
+\input{sections/adjudication-and-conclusion}
+\clearpage
+\input{sections/appendices}
+\paperbibliography[\renewcommand*{\bibfont}{\normalfont\small}\setlength{\bibitemsep}{0.8pt}]
+\end{document}

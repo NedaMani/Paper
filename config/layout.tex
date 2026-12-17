@@ -1,0 +1,86 @@
+\hypersetup{pdftitle={\PaperTitle},pdfauthor={\PaperAuthor},pdfsubject={\PaperSubtitle},pdfkeywords={\PaperKeywords}}
+\setlength{\columnsep}{7mm}
+\linespread{1.12}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{3.5pt plus 1pt minus 0.5pt}
+\setlength{\emergencystretch}{2em}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\dbltopfraction}{.85}
+\renewcommand{\dblfloatpagefraction}{.85}
+\raggedbottom
+\pagestyle{plain}
+\makeatletter
+\renewcommand{\section}{\@startsection{section}{1}{0pt}{-1.7ex plus -.4ex}{.5ex}{\large\bfseries}}
+\renewcommand{\subsection}{\@startsection{subsection}{2}{0pt}{-1.4ex plus -.3ex}{.4ex}{\normalsize\bfseries}}
+\makeatother
+\newcommand{\optionalmeta}[1]{\ifdefempty{#1}{}{\quad #1}}
+\newcommand{\optionalemail}[1]{\ifdefempty{#1}{}{\quad\lr{\texttt{#1}}}}
+\newcommand{\papertitleblock}{\begin{center}
+  \begin{minipage}{.9\textwidth}\centering
+  {\fontsize{24}{36}\selectfont\bfseries\PaperTitle\par}
+  \ifdefempty{\PaperSubtitle}{}{\vspace{4mm}{\color{black!65}\fontsize{14}{22}\selectfont\PaperSubtitle\par}}
+  \vspace{7mm}
+  {\color{black!35}\rule{40mm}{.5pt}\par}
+  \vspace{6mm}
+  \begin{minipage}[t]{.46\linewidth}\centering
+    {\color{black!65}\small دانشجو\par}\smallskip
+    {\large\bfseries\PaperAuthor\par}
+    \optionalmeta{\AuthorAffiliation}\optionalemail{\AuthorEmail}
+  \end{minipage}%
+  \ifdefempty{\PaperSupervisor}{}{\hfill
+  \begin{minipage}[t]{.46\linewidth}\centering
+    {\color{black!65}\small استاد راهنما\par}\smallskip
+    {\large\bfseries\PaperSupervisor\par}
+    \optionalmeta{\SupervisorAffiliation}\optionalemail{\SupervisorEmail}
+  \end{minipage}}
+  \end{minipage}
+  \end{center}}
+% Keep the cover typography local; the article retains its compact body style.
+\newenvironment{paperfrontpage}{%
+  \thispagestyle{empty}\vspace*{10mm}
+  \papertitleblock
+  \vspace{10mm}
+  \begin{center}\begin{minipage}{.86\textwidth}
+  \linespread{1.0}\fontsize{12}{20}\selectfont
+  \setlength{\parskip}{3pt}
+}{\par\end{minipage}\end{center}}
+\newcommand{\study}[1]{\textbf{#1}}
+\newcommand{\displayhead}[1]{\textbf{#1}}
+\newcolumntype{P}[1]{>{\raggedleft\arraybackslash}p{#1}}
+% Keep first-citation labels across the two writing directions.
+\BiblatexSplitbibDefernumbersWarningOff
+\DeclareFieldFormat[book]{title}{\ifkeyword{persian}{#1}{\mkbibemph{#1}}}
+\newtoggle{haslatinrefs}
+\newtoggle{haspersianrefs}
+\AtDataInput{\ifkeyword{persian}{\global\toggletrue{haspersianrefs}}{\global\toggletrue{haslatinrefs}}}
+\newcommand{\paperbibliography}[1][]{%
+  \onecolumn
+  \restorefullpageheight
+  \begingroup
+  \section*{منابع}
+  \vspace{2mm}
+  \renewcommand*{\bibfont}{\normalfont\normalsize}
+  \setlength{\bibitemsep}{5pt}
+  \setlength{\bibparsep}{0pt}%
+  #1% Optional typography for this bibliography
+  \renewcommand*{\bibsetup}{\interlinepenalty=500\relax
+    \widowpenalty=5000\relax\clubpenalty=5000\relax}
+  \iftoggle{haspersianrefs}{\printbibliography[keyword=persian,heading=none]}{}%
+  \iftoggle{haslatinrefs}{\begin{latin}
+  \raggedright
+  \printbibliography[notkeyword=persian,heading=none]
+  \end{latin}}{}%
+  \par\endgroup}
+% A preceding double-column float can leave a reduced page goal after
+% switching modes. Start the bibliography with the full printable height.
+\makeatletter
+\newcommand{\restorefullpageheight}{%
+  \global\@colht\textheight
+  \global\@colroom\textheight
+  \global\vsize\textheight}
+\makeatother
+\renewcommand*{\bibfont}{\normalfont\small}
+\setlength{\bibitemsep}{.35em}
+\setcounter{biburlnumpenalty}{100}
+\setcounter{biburlucpenalty}{100}
+\setcounter{biburllcpenalty}{100}
