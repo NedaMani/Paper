@@ -9,6 +9,6 @@
 <g class="sheet" filter="url(#shadow)"><rect x="530" y="30" width="220" height="220" rx="9" fill="white" stroke="#e2e2e2"/>
 <rect x="550" y="51" width="180" height="8" rx="3" fill="#333"/><rect x="580" y="68" width="120" height="5" rx="2" fill="#aaa"/>
 <g class="ink" stroke="#c7c7c7" stroke-width="3" stroke-linecap="round"><path d="M550 90h80m-80 10h80m-80 10h80m-80 10h60 M645 90h85m-85 10h85m-85 10h85m-85 10h65"/><path d="M650 174h80m-80 10h80m-80 10h80m-80 10h80m-80 10h50"/></g>
-<text x="640" y="150" text-anchor="middle" font-family="Georgia,serif" font-size="17" fill="#333">F = E − TS</text><path d="M553 173v44h80" fill="none" stroke="#aaa"/><path class="trace" d="M557 210 Q570 182 585 197 T629 176" fill="none" stroke="#333" stroke-width="2" stroke-linecap="round"/><text x="730" y="235" text-anchor="end" font-family="Georgia,serif" font-size="9" fill="#888">[1] [2] [3]</text></g>
+<path d="M553 173v44h80" fill="none" stroke="#aaa"/><path class="trace" d="M557 210 Q570 182 585 197 T629 176" fill="none" stroke="#333" stroke-width="2" stroke-linecap="round"/><text x="730" y="235" text-anchor="end" font-family="Georgia,serif" font-size="9" fill="#888">[1] [2] [3]</text></g>
 <text x="450" y="280" text-anchor="middle" class="label" font-size="13" fill="#777">Persian<tspan class="cursor">_</tspan></text>
 </svg>
