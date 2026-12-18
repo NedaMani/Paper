@@ -23,10 +23,14 @@ Clone the repository and run the one-command bootstrap script for your platform:
 
 - **Linux (Ubuntu, Debian, Fedora, Arch) & macOS**:
   ```bash
+  git clone https://github.com/NedaMani/Paper.git
+  cd Paper
   ./setup.sh
   ```
 - **Windows (PowerShell)**:
   ```powershell
+  git clone https://github.com/NedaMani/Paper.git
+  cd Paper
   .\setup.ps1
   ```
 
