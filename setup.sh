@@ -13,6 +13,79 @@ log()  { printf '[setup] %s\n' "$*"; }
 warn() { printf '[setup][warn] %s\n' "$*" >&2; }
 die()  { printf '[setup][error] %s\n' "$*" >&2; exit 1; }
 
+download_with_retry() {
+  local dest="$1"
+  local desc="$2"
+  shift 2
+  local urls=("$@")
+
+  command -v curl >/dev/null 2>&1 || die "curl is required to download $desc."
+  mkdir -p "$(dirname "$dest")"
+
+  if [[ -s "$dest" ]]; then
+    log "Using cached ${desc}: $dest"
+    return 0
+  fi
+
+  local part="${dest}.part"
+  local max_retries=3
+  local backoff=2
+  local url attempt delay rc
+  local errors=()
+
+  for url in "${urls[@]}"; do
+    [[ -n "$url" ]] || continue
+    rm -f "$part"
+    delay="$backoff"
+    for ((attempt = 1; attempt <= max_retries; attempt++)); do
+      if (( attempt > 1 )); then
+        log "Retrying $desc ($url) in ${delay}s (attempt $attempt/$max_retries)..."
+        sleep "$delay"
+        delay=$((delay * 2))
+      else
+        log "Downloading $desc from $url..."
+      fi
+
+      local curl_args=(
+        --fail --location --silent --show-error
+        --connect-timeout 20
+        --speed-time 30
+        --speed-limit 1024
+        --max-time 300
+        --output "$part"
+      )
+      if [[ -s "$part" ]]; then
+        curl_args+=(--continue-at -)
+      fi
+
+      if curl "${curl_args[@]}" "$url"; then
+        if [[ -s "$part" ]]; then
+          mv -f "$part" "$dest"
+          return 0
+        fi
+        rm -f "$part"
+        errors+=("$url [attempt $attempt/$max_retries]: downloaded file was empty (0 bytes)")
+        warn "Download attempt failed for $desc ($url, attempt $attempt/$max_retries): empty file"
+      else
+        rc=$?
+        if (( rc == 33 )); then
+          rm -f "$part"
+        fi
+        errors+=("$url [attempt $attempt/$max_retries]: curl exited with code $rc")
+        warn "Download attempt failed for $desc ($url, attempt $attempt/$max_retries): curl exited with code $rc"
+      fi
+    done
+  done
+
+  rm -f "$part"
+  printf '[setup][error] Failed to download %s after exhausting all retries:\n' "$desc" >&2
+  local err
+  for err in "${errors[@]}"; do
+    printf '  - %s\n' "$err" >&2
+  done
+  die "Check internet connectivity, proxy/firewall, or TLS certificates and re-run ./setup.sh."
+}
+
 run_privileged() {
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     "$@"
@@ -98,9 +171,10 @@ install_macos() {
   elif [[ -x /usr/local/bin/brew ]]; then
     brew_bin="/usr/local/bin/brew"
   else
-    command -v curl >/dev/null 2>&1 || die "curl is required to install Homebrew."
     log "Installing Homebrew..."
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    local brew_installer="$SCRIPT_DIR/.cache/homebrew-install.sh"
+    download_with_retry "$brew_installer" "Homebrew installer" "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+    NONINTERACTIVE=1 /bin/bash "$brew_installer"
     if [[ -x /opt/homebrew/bin/brew ]]; then
       brew_bin="/opt/homebrew/bin/brew"
     elif [[ -x /usr/local/bin/brew ]]; then
@@ -197,7 +271,9 @@ install_ubuntu_debian() {
 
   if ! node_meets_min || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1; then
     log "Installing Node.js LTS via NodeSource..."
-    curl -fsSL https://deb.nodesource.com/setup_lts.x | run_privileged bash -
+    local nodesource_script="$SCRIPT_DIR/.cache/nodesource-setup-lts.sh"
+    download_with_retry "$nodesource_script" "NodeSource setup script" "https://deb.nodesource.com/setup_lts.x"
+    run_privileged bash "$nodesource_script"
     run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
   fi
 }
@@ -296,7 +372,9 @@ esac
 
 if ! command -v uv >/dev/null 2>&1; then
   log "Installing uv..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+  uv_installer="$SCRIPT_DIR/.cache/uv-install.sh"
+  download_with_retry "$uv_installer" "uv installer script" "https://astral.sh/uv/install.sh"
+  sh "$uv_installer"
   prepend_path "$HOME/.local/bin"
   prepend_path "$HOME/.cargo/bin"
 fi

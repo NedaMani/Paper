@@ -42,43 +42,337 @@ function Enable-Tls12 {
     }
 }
 
-function Add-UserPathEntry {
-    param([string]$Dir)
+function Test-ZipArchiveValid {
+    param(
+        [string]$Path,
+        [string]$RequiredEntrySuffix = ""
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    if ((Get-Item -LiteralPath $Path).Length -le 0) { return $false }
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+        try {
+            if ($zip.Entries.Count -eq 0) { return $false }
+            if ($RequiredEntrySuffix) {
+                $matched = $zip.Entries | Where-Object { $_.FullName -like "*$RequiredEntrySuffix" } | Select-Object -First 1
+                if (-not $matched) { return $false }
+            }
+            return $true
+        } finally {
+            $zip.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Normalize-TeXLiveTlnetUrl {
+    param([string]$MirrorUrl)
+    if (-not $MirrorUrl) { return $null }
+    $trimmed = $MirrorUrl.Trim().TrimEnd('/')
+    if (-not $trimmed) { return $null }
+    if ($trimmed -notmatch '^https?://') {
+        throw "Invalid CTAN mirror URL '$MirrorUrl'. Expected an http:// or https:// URL."
+    }
+    if ($trimmed -match '/tlnet$') {
+        return $trimmed
+    }
+    return "$trimmed/systems/texlive/tlnet"
+}
+
+function Get-TeXLiveMirrorUrls {
+    $rawMirrors = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($envName in @("CTAN_MIRROR", "TEXLIVE_MIRROR")) {
+        $envVal = [Environment]::GetEnvironmentVariable($envName)
+        if ($envVal -and $envVal.Trim()) {
+            $rawMirrors.Add((Normalize-TeXLiveTlnetUrl -MirrorUrl $envVal))
+        }
+    }
+
+    $defaults = @(
+        "https://mirror.ctan.org/systems/texlive/tlnet",
+        "https://mirrors.rit.edu/ctan/systems/texlive/tlnet",
+        "https://mirrors.mit.edu/CTAN/systems/texlive/tlnet",
+        "https://ctan.math.illinois.edu/systems/texlive/tlnet",
+        "https://ftp.tu-chemnitz.de/pub/tex/systems/texlive/tlnet",
+        "https://mirror.ox.ac.uk/sites/ctan.org/systems/texlive/tlnet"
+    )
+    foreach ($url in $defaults) {
+        $rawMirrors.Add($url)
+    }
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $result = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($url in $rawMirrors) {
+        if ($url -and $seen.Add($url)) {
+            $result.Add($url)
+        }
+    }
+    return @($result)
+}
+
+function Invoke-HttpClientDownloadAttempt {
+    param(
+        [string]$Url,
+        [string]$PartPath,
+        [int]$TimeoutSeconds,
+        [hashtable]$Headers,
+        [bool]$AllowResume
+    )
+    Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $true
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
+    try {
+        foreach ($key in $Headers.Keys) {
+            [void]$client.DefaultRequestHeaders.TryAddWithoutValidation($key, [string]$Headers[$key])
+        }
+        $existingLen = if ($AllowResume -and (Test-Path -LiteralPath $PartPath)) { (Get-Item -LiteralPath $PartPath).Length } else { 0L }
+        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $Url)
+        if ($existingLen -gt 0) {
+            $request.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($existingLen, $null)
+        }
+        $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+        if ($response.StatusCode -eq [System.Net.HttpStatusCode]::RequestedRangeNotSatisfiable -and $existingLen -gt 0) {
+            $response.Dispose()
+            $request.Dispose()
+            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+            $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $Url)
+            $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            $existingLen = 0L
+        }
+        try {
+            if (-not $response.IsSuccessStatusCode) {
+                throw "HTTP $([int]$response.StatusCode) ($($response.ReasonPhrase))"
+            }
+            $fileMode = if ($existingLen -gt 0 -and $response.StatusCode -eq [System.Net.HttpStatusCode]::PartialContent) {
+                [System.IO.FileMode]::Append
+            } else {
+                [System.IO.FileMode]::Create
+            }
+            $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $fs = New-Object System.IO.FileStream($PartPath, $fileMode, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $buffer = New-Object byte[] 65536
+                while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $fs.Write($buffer, 0, $read)
+                }
+            } finally {
+                $fs.Dispose()
+                $stream.Dispose()
+            }
+        } finally {
+            $response.Dispose()
+            $request.Dispose()
+        }
+    } finally {
+        $client.Dispose()
+        $handler.Dispose()
+    }
+}
+
+function Invoke-ResilientDownload {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Urls,
+        [Parameter(Mandatory = $true)]
+        [string]$DestinationPath,
+        [int]$MaxRetriesPerUrl = 3,
+        [int]$InitialBackoffSeconds = 2,
+        [int]$TimeoutSeconds = 300,
+        [hashtable]$Headers = @{},
+        [scriptblock]$Validator = $null,
+        [bool]$AllowResume = $true,
+        [string]$Description = "file"
+    )
+
+    Enable-Tls12
+    $destDir = Split-Path -Parent $DestinationPath
+    if ($destDir) {
+        New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    }
+
+    if (Test-Path -LiteralPath $DestinationPath) {
+        $cachedValid = if ($Validator) { & $Validator $DestinationPath } else { (Get-Item -LiteralPath $DestinationPath).Length -gt 0 }
+        if ($cachedValid) {
+            Write-Log "Using cached ${Description}: $DestinationPath"
+            return $DestinationPath
+        }
+        Write-Log "Cached $Description at '$DestinationPath' failed validation; removing and re-downloading..."
+        Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+    }
+
+    $partPath = "$DestinationPath.part"
+    $curlCmd = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
+    $failures = New-Object 'System.Collections.Generic.List[string]'
+
+    foreach ($url in $Urls) {
+        if (-not $url) { continue }
+        # Reset partial bytes when switching to a different mirror/URL so files are never spliced across mirrors.
+        if (Test-Path -LiteralPath $partPath) {
+            Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+        }
+
+        for ($attempt = 1; $attempt -le $MaxRetriesPerUrl; $attempt++) {
+            try {
+                if ($attempt -gt 1) {
+                    $delay = [int]($InitialBackoffSeconds * [math]::Pow(2, $attempt - 2))
+                    Write-Log "Retrying $Description ($url) in ${delay}s (attempt $attempt/$MaxRetriesPerUrl)..."
+                    Start-Sleep -Seconds $delay
+                } else {
+                    Write-Log "Downloading $Description from $url..."
+                }
+
+                if (-not $AllowResume -and (Test-Path -LiteralPath $partPath)) {
+                    Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+                }
+
+                if ($curlCmd) {
+                    $curlArgs = @(
+                        "--fail", "--location", "--silent", "--show-error",
+                        "--connect-timeout", "20",
+                        "--speed-time", "30",
+                        "--speed-limit", "1024",
+                        "--max-time", "$TimeoutSeconds",
+                        "--output", $partPath
+                    )
+                    if ($AllowResume -and (Test-Path -LiteralPath $partPath) -and ((Get-Item -LiteralPath $partPath).Length -gt 0)) {
+                        $curlArgs += @("--continue-at", "-")
+                    }
+                    foreach ($key in $Headers.Keys) {
+                        $curlArgs += @("--header", "${key}: $($Headers[$key])")
+                    }
+                    $curlArgs += $url
+                    $curlOut = (& $curlCmd.Source @curlArgs 2>&1 | Out-String).Trim()
+                    if ($LASTEXITCODE -ne 0) {
+                        # Exit 33 = HTTP range error; reset .part and let next retry start from byte 0.
+                        if ($LASTEXITCODE -eq 33) {
+                            Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+                        }
+                        throw "curl.exe exited with code $LASTEXITCODE$(if ($curlOut) { ": $curlOut" })"
+                    }
+                } else {
+                    Invoke-HttpClientDownloadAttempt -Url $url -PartPath $partPath -TimeoutSeconds $TimeoutSeconds -Headers $Headers -AllowResume $AllowResume
+                }
+
+                if (-not (Test-Path -LiteralPath $partPath) -or (Get-Item -LiteralPath $partPath).Length -le 0) {
+                    Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+                    throw "Downloaded file was empty (0 bytes)."
+                }
+
+                if ($Validator -and -not (& $Validator $partPath)) {
+                    Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+                    throw "Downloaded file failed integrity/archive validation."
+                }
+
+                Move-Item -LiteralPath $partPath -Destination $DestinationPath -Force
+                return $DestinationPath
+            } catch {
+                $errMsg = $_.Exception.Message
+                $failures.Add("$url [attempt $attempt/$MaxRetriesPerUrl]: $errMsg")
+                Write-Warning "Download attempt failed for ${Description} ($url, attempt $attempt/$MaxRetriesPerUrl): $errMsg"
+            }
+        }
+    }
+
+    if (Test-Path -LiteralPath $partPath) {
+        Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+    }
+    $diagLines = ($failures | ForEach-Object { "  - $_" }) -join "`n"
+    throw "Failed to download $Description after exhausting all retries and mirrors:`n$diagLines`nCheck internet connectivity, proxy/firewall/TLS inspection settings, or set `$env:CTAN_MIRROR to a reachable CTAN mirror (for TeX Live) and re-run .\setup.ps1."
+}
+
+function Invoke-ResilientTextRequest {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Urls,
+        [hashtable]$Headers = @{},
+        [int]$MaxRetriesPerUrl = 3,
+        [int]$TimeoutSeconds = 60,
+        [string]$Description = "HTTP resource"
+    )
+    $tmpPath = Join-Path ([System.IO.Path]::GetTempPath()) ("paper-dl-" + [System.Guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        [void](Invoke-ResilientDownload -Urls $Urls -DestinationPath $tmpPath -MaxRetriesPerUrl $MaxRetriesPerUrl -TimeoutSeconds $TimeoutSeconds -Headers $Headers -AllowResume $false -Description $Description)
+        return [System.IO.File]::ReadAllText($tmpPath, [System.Text.Encoding]::UTF8)
+    } finally {
+        Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-ResilientJsonRequest {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Urls,
+        [hashtable]$Headers = @{},
+        [int]$MaxRetriesPerUrl = 3,
+        [int]$TimeoutSeconds = 60,
+        [string]$Description = "JSON API"
+    )
+    $text = Invoke-ResilientTextRequest -Urls $Urls -Headers $Headers -MaxRetriesPerUrl $MaxRetriesPerUrl -TimeoutSeconds $TimeoutSeconds -Description $Description
+    return ($text | ConvertFrom-Json)
+}
+
+function Set-PathEntry {
+    param(
+        [string]$Dir,
+        [ValidateSet("User", "Machine")]
+        [string]$Scope = "User",
+        [switch]$Prepend
+    )
     if (-not (Test-Path -LiteralPath $Dir)) { return }
     $resolved = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\')
-    $currentUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $currentScopePath = [Environment]::GetEnvironmentVariable("Path", $Scope)
     $parts = @()
-    if ($currentUserPath) {
-        $parts = $currentUserPath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }
+    if ($currentScopePath) {
+        $parts = @($currentScopePath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' })
     }
-    $exists = $false
-    foreach ($p in $parts) {
-        if ($p.TrimEnd('\') -ieq $resolved) {
-            $exists = $true
-            break
+
+    if ($Prepend) {
+        $filtered = @($parts | Where-Object { $_.TrimEnd('\') -ine $resolved })
+        $newScopePath = if ($filtered.Count -gt 0) { (@($resolved) + $filtered) -join ';' } else { $resolved }
+        if ($newScopePath -ne $currentScopePath) {
+            [Environment]::SetEnvironmentVariable("Path", $newScopePath, $Scope)
+        }
+        $sessionParts = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' -and $_.TrimEnd('\') -ine $resolved })
+        $env:PATH = (@($resolved) + $sessionParts) -join ';'
+    } else {
+        $exists = $false
+        foreach ($p in $parts) {
+            if ($p.TrimEnd('\') -ieq $resolved) {
+                $exists = $true
+                break
+            }
+        }
+        if (-not $exists) {
+            $newScopePath = if ($parts.Count -gt 0) { ($parts + $resolved) -join ';' } else { $resolved }
+            [Environment]::SetEnvironmentVariable("Path", $newScopePath, $Scope)
+        }
+        $sessionParts = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' })
+        $inSession = $false
+        foreach ($p in $sessionParts) {
+            if ($p.TrimEnd('\') -ieq $resolved) {
+                $inSession = $true
+                break
+            }
+        }
+        if (-not $inSession) {
+            $env:PATH = "$resolved;$env:PATH"
         }
     }
-    if (-not $exists) {
-        $newUserPath = if ($parts.Count -gt 0) { ($parts + $resolved) -join ';' } else { $resolved }
-        [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
-    }
-    $sessionParts = $env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }
-    $inSession = $false
-    foreach ($p in $sessionParts) {
-        if ($p.TrimEnd('\') -ieq $resolved) {
-            $inSession = $true
-            break
-        }
-    }
-    if (-not $inSession) {
-        $env:PATH = "$resolved;$env:PATH"
-    }
+}
+
+function Add-UserPathEntry {
+    param([string]$Dir)
+    Set-PathEntry -Dir $Dir -Scope "User"
 }
 
 function Refresh-SessionPath {
     $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $combined = @($userPath, $machinePath) -join ';'
+    $combined = @($machinePath, $userPath) -join ';'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $clean = New-Object 'System.Collections.Generic.List[string]'
     foreach ($entry in ($combined -split ';')) {
@@ -99,10 +393,6 @@ function Refresh-SessionPath {
         (Join-Path $env:ProgramFiles "Inkscape\bin"),
         (Join-Path $env:ProgramFiles "gs\*\bin"),
         $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "gs\*\bin" }),
-        "C:\texlive\*\bin\windows",
-        "C:\texlive\*\bin\win32",
-        (Join-Path $env:LOCALAPPDATA "texlive\*\bin\windows"),
-        (Join-Path $env:LOCALAPPDATA "texlive\*\bin\win32"),
         (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages\oschwartz10612.Poppler*\*\Library\bin"),
         (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links")
     )
@@ -275,14 +565,9 @@ function Install-GhostscriptWindows {
         Write-Warning "Found Ghostscript at '$existingGs' but '--version' check failed (exit code $LASTEXITCODE); proceeding with installer."
     }
 
-    Enable-Tls12
     $releaseApi = "https://api.github.com/repos/ArtifexSoftware/ghostpdl-downloads/releases/latest"
     Write-Log "Querying official Artifex Ghostscript releases ($releaseApi)..."
-    try {
-        $release = Invoke-RestMethod -Uri $releaseApi -Headers @{ "User-Agent" = "Paper-Bootstrap" }
-    } catch {
-        throw "Network failure querying Ghostscript releases at '$releaseApi': $($_.Exception.Message). Check your internet connection, proxy/firewall, or GitHub API rate limit and retry."
-    }
+    $release = Invoke-ResilientJsonRequest -Urls @($releaseApi) -Headers @{ "User-Agent" = "Paper-Bootstrap" } -Description "Ghostscript release metadata"
 
     $archInfo = Get-GhostscriptAssetPattern
     $asset = $release.assets | Where-Object { $_.name -match $archInfo.Pattern } | Select-Object -First 1
@@ -293,14 +578,12 @@ function Install-GhostscriptWindows {
     $gsCacheDir = Join-Path $RepoRoot ".cache\ghostscript"
     New-Item -ItemType Directory -Force -Path $gsCacheDir | Out-Null
     $installerPath = Join-Path $gsCacheDir $asset.name
-    $installerPart = "$installerPath.part"
 
     $expectedSha512 = $null
     $shaAsset = $release.assets | Where-Object { $_.name -eq "SHA512SUMS" } | Select-Object -First 1
     if ($shaAsset) {
         try {
-            $shaRaw = Invoke-RestMethod -Uri $shaAsset.browser_download_url -Headers @{ "User-Agent" = "Paper-Bootstrap" }
-            $shaText = if ($shaRaw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($shaRaw) } else { [string]$shaRaw }
+            $shaText = Invoke-ResilientTextRequest -Urls @($shaAsset.browser_download_url) -Headers @{ "User-Agent" = "Paper-Bootstrap" } -Description "Ghostscript SHA512SUMS"
             foreach ($line in ($shaText -split "`r?`n")) {
                 if ($line -match '^([0-9a-fA-F]{128})\s+\*?(.+)$' -and $Matches[2].Trim() -eq $asset.name) {
                     $expectedSha512 = $Matches[1].ToLowerInvariant()
@@ -312,37 +595,25 @@ function Install-GhostscriptWindows {
         }
     }
 
-    if ((Test-Path -LiteralPath $installerPath) -and $expectedSha512) {
-        $cachedHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA512).Hash.ToLowerInvariant()
-        if ($cachedHash -ne $expectedSha512) {
-            Write-Log "Cached $($asset.name) failed SHA-512 check; re-downloading..."
-            Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+    $gsValidator = {
+        param([string]$FilePath)
+        if (-not (Test-Path -LiteralPath $FilePath) -or (Get-Item -LiteralPath $FilePath).Length -le 0) {
+            return $false
         }
-    }
-
-    if (-not (Test-Path -LiteralPath $installerPath)) {
-        Write-Log "Downloading Ghostscript $($release.tag_name) ($($asset.name)) for $($archInfo.Label)..."
-        if (Test-Path -LiteralPath $installerPart) {
-            Remove-Item -LiteralPath $installerPart -Force -ErrorAction SilentlyContinue
-        }
-        try {
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installerPart -Headers @{ "User-Agent" = "Paper-Bootstrap" }
-            Move-Item -LiteralPath $installerPart -Destination $installerPath -Force
-        } catch {
-            Remove-Item -LiteralPath $installerPart -Force -ErrorAction SilentlyContinue
-            throw "Network failure downloading Ghostscript installer '$($asset.browser_download_url)': $($_.Exception.Message)"
-        }
-
         if ($expectedSha512) {
-            $actualHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA512).Hash.ToLowerInvariant()
-            if ($actualHash -ne $expectedSha512) {
-                Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
-                throw "SHA-512 checksum mismatch for '$($asset.name)' (expected $expectedSha512, got $actualHash). The corrupted file was removed; re-run .\setup.ps1 to retry."
-            }
+            $hash = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA512).Hash.ToLowerInvariant()
+            return ($hash -eq $expectedSha512)
         }
-    } else {
-        Write-Log "Using cached Ghostscript installer: $installerPath"
+        return $true
     }
+
+    [void](Invoke-ResilientDownload `
+        -Urls @($asset.browser_download_url) `
+        -DestinationPath $installerPath `
+        -Headers @{ "User-Agent" = "Paper-Bootstrap" } `
+        -Validator $gsValidator `
+        -TimeoutSeconds 600 `
+        -Description "Ghostscript $($release.tag_name) ($($asset.name))")
 
     # Artifex disabled silent (/S) installation in AGPL Ghostscript 10.01.0+ Windows installers.
     Write-Log "Launching official Ghostscript installer ($($asset.name))."
@@ -374,46 +645,191 @@ function Install-GhostscriptWindows {
     Write-Log "Verified Ghostscript: $installedGs (version $($gsVer.Trim()))"
 }
 
+function Get-TeXLiveBinCandidates {
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+    $xeCmd = Get-Command xelatex -ErrorAction SilentlyContinue
+    if ($xeCmd -and $xeCmd.Source -and ($xeCmd.Source -notmatch '(?i)miktex')) {
+        $xeDir = (Split-Path -Parent $xeCmd.Source).TrimEnd('\')
+        if ($xeDir -and $seen.Add($xeDir)) {
+            $candidates.Add($xeDir)
+        }
+    }
+
+    $patterns = @(
+        "C:\texlive\*\bin\windows",
+        "C:\texlive\*\bin\win32",
+        (Join-Path $env:LOCALAPPDATA "texlive\*\bin\windows"),
+        (Join-Path $env:LOCALAPPDATA "texlive\*\bin\win32")
+    )
+    $found = foreach ($pattern in $patterns) {
+        Get-Item -Path $pattern -ErrorAction SilentlyContinue | Where-Object { $_.PSIsContainer }
+    }
+    foreach ($dir in ($found | Sort-Object FullName -Descending)) {
+        $norm = $dir.FullName.TrimEnd('\')
+        if ($seen.Add($norm)) {
+            $candidates.Add($norm)
+        }
+    }
+
+    return $candidates
+}
+
+function Get-TeXLiveBinInfo {
+    param([string]$BinDir)
+
+    $info = [ordered]@{
+        BinDir       = $BinDir.TrimEnd('\')
+        IsTeXLive    = $false
+        IsFullScheme = $false
+        HasXepersian = $false
+        TlmgrPath    = $null
+        MissingTools = @()
+    }
+
+    if (-not (Test-Path -LiteralPath $info.BinDir)) {
+        return [pscustomobject]$info
+    }
+
+    $requiredTools = @("xelatex.exe", "latexmk.exe", "kpsewhich.exe", "biber.exe", "bibtex.exe", "chktex.exe", "latexindent.exe")
+    $missing = @()
+    foreach ($tool in $requiredTools) {
+        if (-not (Test-Path -LiteralPath (Join-Path $info.BinDir $tool))) {
+            $missing += $tool
+        }
+    }
+    $tlmgrBat = Join-Path $info.BinDir "tlmgr.bat"
+    $tlmgrExe = Join-Path $info.BinDir "tlmgr.exe"
+    if (Test-Path -LiteralPath $tlmgrBat) {
+        $info.TlmgrPath = $tlmgrBat
+    } elseif (Test-Path -LiteralPath $tlmgrExe) {
+        $info.TlmgrPath = $tlmgrExe
+    } else {
+        $missing += "tlmgr.bat"
+    }
+    $info.MissingTools = $missing
+    if ($missing.Count -gt 0) {
+        return [pscustomobject]$info
+    }
+
+    $xeExe = Join-Path $info.BinDir "xelatex.exe"
+    $xeVer = (& $xeExe --version 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0 -or $xeVer -match '(?i)MiKTeX' -or $xeVer -notmatch '(?i)TeX Live') {
+        return [pscustomobject]$info
+    }
+
+    $tlVer = (& $info.TlmgrPath --version 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0 -or $tlVer -notmatch '(?i)TeX Live|tlmgr') {
+        return [pscustomobject]$info
+    }
+    $info.IsTeXLive = $true
+
+    $schemeOut = (& $info.TlmgrPath info --only-installed scheme-full 2>&1 | Out-String)
+    if ($LASTEXITCODE -eq 0 -and $schemeOut -match '(?m)^installed:\s*Yes\b') {
+        $info.IsFullScheme = $true
+    }
+
+    $kpseExe = Join-Path $info.BinDir "kpsewhich.exe"
+    $xePkg = (& $kpseExe xepersian.sty 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $xePkg) {
+        $info.HasXepersian = $true
+    }
+
+    return [pscustomobject]$info
+}
+
+function Set-TeXLivePathPrecedence {
+    param([string]$BinDir)
+
+    $resolved = (Resolve-Path -LiteralPath $BinDir).Path.TrimEnd('\')
+    if (Test-IsAdministrator) {
+        Set-PathEntry -Dir $resolved -Scope "Machine" -Prepend
+    } else {
+        Set-PathEntry -Dir $resolved -Scope "User" -Prepend
+
+        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        if ($machinePath) {
+            foreach ($entry in ($machinePath -split ';')) {
+                $trimmed = $entry.Trim().TrimEnd('\')
+                if (-not $trimmed -or ($trimmed -ieq $resolved)) { continue }
+                $hasShadowExe = (Test-Path -LiteralPath (Join-Path $trimmed "xelatex.exe")) -or
+                                (Test-Path -LiteralPath (Join-Path $trimmed "latexmk.exe"))
+                if ($hasShadowExe) {
+                    Write-Warning "System (Machine) PATH contains '$trimmed' which Windows evaluates before User PATH in new terminals. Re-run .\setup.ps1 as Administrator so TeX Live precedes it in System PATH without removing MiKTeX, or move '$trimmed' below '$resolved' in System Environment Variables."
+                }
+            }
+        }
+    }
+}
+
+function Test-TeXExecutableConsistency {
+    param([string]$ExpectedBinDir)
+
+    $expected = (Resolve-Path -LiteralPath $ExpectedBinDir).Path.TrimEnd('\')
+    foreach ($tool in @("xelatex", "latexmk", "kpsewhich", "biber", "bibtex", "chktex", "latexindent", "tlmgr")) {
+        $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+        if (-not $cmd -or -not $cmd.Source) {
+            throw "Expected TeX executable '$tool' was not found on PATH after TeX Live setup."
+        }
+        $actualDir = (Split-Path -Parent $cmd.Source).TrimEnd('\')
+        if ($actualDir -ine $expected) {
+            throw "TeX executable '$tool' resolved to '$($cmd.Source)' instead of '$expected'. Resolve the PATH conflict and re-run .\setup.ps1."
+        }
+    }
+}
+
 function Install-FullTeXLiveWindows {
-    $hasAll = (Get-Command xelatex -ErrorAction SilentlyContinue) -and
-              (Get-Command latexmk -ErrorAction SilentlyContinue) -and
-              (Get-Command biber -ErrorAction SilentlyContinue) -and
-              (Get-Command bibtex -ErrorAction SilentlyContinue) -and
-              (Get-Command chktex -ErrorAction SilentlyContinue) -and
-              (Get-Command latexindent -ErrorAction SilentlyContinue)
-    if ($hasAll) {
-        $xeCheck = & kpsewhich xepersian.sty 2>$null
-        if ($LASTEXITCODE -eq 0 -and $xeCheck) {
-            Write-Log "Existing full TeX Live detected ($((Get-Command xelatex).Source))."
+    $currentXe = Get-Command xelatex -ErrorAction SilentlyContinue
+    if ($currentXe -and $currentXe.Source -match '(?i)miktex') {
+        Write-Log "Existing MiKTeX detected ($($currentXe.Source)); keeping it untouched and ensuring full TeX Live is used instead."
+    }
+
+    foreach ($candidateDir in (Get-TeXLiveBinCandidates)) {
+        $info = Get-TeXLiveBinInfo -BinDir $candidateDir
+        if (-not $info.IsTeXLive) {
+            continue
+        }
+        if (-not $info.IsFullScheme) {
+            Write-Log "Existing TeX Live at '$($info.BinDir)' does not have scheme-full installed; upgrading via tlmgr..."
+            & $info.TlmgrPath install scheme-full
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to install scheme-full into existing TeX Live at '$($info.BinDir)' (tlmgr exited with code $LASTEXITCODE)."
+            }
+            $info = Get-TeXLiveBinInfo -BinDir $info.BinDir
+        }
+        if ($info.IsTeXLive -and $info.IsFullScheme -and $info.HasXepersian) {
+            Write-Log "Existing full TeX Live detected ($($info.BinDir))."
+            Set-TeXLivePathPrecedence -BinDir $info.BinDir
+            Test-TeXExecutableConsistency -ExpectedBinDir $info.BinDir
             return
         }
     }
 
     Write-Log "Installing full TeX Live from CTAN (this may take significant time and disk space)..."
-    Enable-Tls12
     $tlWorkDir = Join-Path $RepoRoot ".cache\install-tl"
     New-Item -ItemType Directory -Force -Path $tlWorkDir | Out-Null
     $zipPath = Join-Path $tlWorkDir "install-tl.zip"
     $extractDir = Join-Path $tlWorkDir "unpacked"
 
-    $zipPartPath = "$zipPath.part"
-    if (-not (Test-Path -LiteralPath $zipPath)) {
-        if (Test-Path -LiteralPath $zipPartPath) { Remove-Item -LiteralPath $zipPartPath -Force }
-        Invoke-WebRequest -Uri "https://mirror.ctan.org/systems/texlive/tlnet/install-tl.zip" -OutFile $zipPartPath
-        Move-Item -LiteralPath $zipPartPath -Destination $zipPath -Force
+    $tlnetMirrors = Get-TeXLiveMirrorUrls
+    $installTlUrls = @($tlnetMirrors | ForEach-Object { "$_/install-tl.zip" })
+    $zipValidator = {
+        param([string]$FilePath)
+        Test-ZipArchiveValid -Path $FilePath -RequiredEntrySuffix "install-tl-windows.bat"
     }
+
+    [void](Invoke-ResilientDownload `
+        -Urls $installTlUrls `
+        -DestinationPath $zipPath `
+        -Validator $zipValidator `
+        -TimeoutSeconds 600 `
+        -Description "TeX Live installer (install-tl.zip)")
+
     if (Test-Path -LiteralPath $extractDir) {
         Remove-Item -LiteralPath $extractDir -Recurse -Force
     }
-    try {
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
-    } catch {
-        Write-Log "Cached install-tl.zip failed extraction; re-downloading..."
-        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-        Invoke-WebRequest -Uri "https://mirror.ctan.org/systems/texlive/tlnet/install-tl.zip" -OutFile $zipPartPath
-        Move-Item -LiteralPath $zipPartPath -Destination $zipPath -Force
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
-    }
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
 
     $batFile = Get-ChildItem -LiteralPath $extractDir -Recurse -Filter "install-tl-windows.bat" | Select-Object -First 1
     if (-not $batFile) {
@@ -434,10 +850,6 @@ function Install-FullTeXLiveWindows {
     $texBase = if ($isAdmin) { "C:/texlive" } else { ($env:LOCALAPPDATA -replace '\\', '/') + "/texlive" }
     $texDir = "$texBase/$releaseYear"
     $texDirNative = $texDir -replace '/', '\'
-    if ((Test-Path -LiteralPath $texDirNative) -and -not (Test-Path -LiteralPath (Join-Path $texDirNative "bin\windows\xelatex.exe")) -and -not (Test-Path -LiteralPath (Join-Path $texDirNative "bin\win32\xelatex.exe"))) {
-        Write-Log "Cleaning incomplete previous TeX Live directory at $texDirNative..."
-        Remove-Item -LiteralPath $texDirNative -Recurse -Force
-    }
     $multiUser = if ($isAdmin) { "1" } else { "0" }
     $profilePath = Join-Path $tlWorkDir "texlive.profile"
 
@@ -462,21 +874,68 @@ function Install-FullTeXLiveWindows {
     ) -join "`n"
     [System.IO.File]::WriteAllText($profilePath, "$profileLines`n", (New-Object System.Text.UTF8Encoding $false))
 
-    Push-Location -LiteralPath $tlRoot
-    try {
-        & $batFile.FullName --no-gui --profile $profilePath
-        if ($LASTEXITCODE -ne 0) {
-            throw "TeX Live unattended installer failed with exit code $LASTEXITCODE."
+    $tlInstallSucceeded = $false
+    $tlInstallErrors = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($mirrorUrl in $tlnetMirrors) {
+        $existingTlmgr = @(
+            (Join-Path $texDirNative "bin\windows\tlmgr.bat"),
+            (Join-Path $texDirNative "bin\win32\tlmgr.bat")
+        ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        $hasTlpdb = Test-Path -LiteralPath (Join-Path $texDirNative "tlpkg\texlive.tlpdb")
+
+        if ($existingTlmgr -and $hasTlpdb) {
+            Write-Log "Resuming interrupted TeX Live installation at '$texDirNative' using mirror $mirrorUrl..."
+            & $existingTlmgr option repository $mirrorUrl
+            if ($LASTEXITCODE -eq 0) {
+                & $existingTlmgr install scheme-full
+                if ($LASTEXITCODE -eq 0) {
+                    $tlInstallSucceeded = $true
+                    break
+                }
+            }
+            $tlInstallErrors.Add("${mirrorUrl} (tlmgr resume exited with code $LASTEXITCODE)")
+            Write-Warning "tlmgr resume failed against '$mirrorUrl' (exit code $LASTEXITCODE); trying next mirror..."
+            continue
         }
-    } finally {
-        Pop-Location
+
+        if ((Test-Path -LiteralPath $texDirNative) -and -not (Test-Path -LiteralPath (Join-Path $texDirNative "bin\windows\xelatex.exe")) -and -not (Test-Path -LiteralPath (Join-Path $texDirNative "bin\win32\xelatex.exe"))) {
+            Write-Log "Cleaning incomplete previous TeX Live directory at $texDirNative..."
+            Remove-Item -LiteralPath $texDirNative -Recurse -Force
+        }
+
+        Write-Log "Running TeX Live installer against repository: $mirrorUrl"
+        Push-Location -LiteralPath $tlRoot
+        try {
+            & $batFile.FullName --no-gui --profile $profilePath -repository $mirrorUrl
+            if ($LASTEXITCODE -eq 0) {
+                $tlInstallSucceeded = $true
+                break
+            }
+            $tlInstallErrors.Add("${mirrorUrl} (install-tl exited with code $LASTEXITCODE)")
+            Write-Warning "TeX Live installer failed against '$mirrorUrl' (exit code $LASTEXITCODE); trying next fallback mirror..."
+        } finally {
+            Pop-Location
+        }
     }
 
-    Refresh-SessionPath
+    if (-not $tlInstallSucceeded) {
+        $detail = ($tlInstallErrors | ForEach-Object { "  - $_" }) -join "`n"
+        throw "TeX Live unattended installation failed across all CTAN mirrors:`n$detail`nRe-run .\setup.ps1 to resume, or set `$env:CTAN_MIRROR to a working CTAN mirror URL."
+    }
+
     $winBin = ($texDir -replace '/', '\') + "\bin\windows"
     $win32Bin = ($texDir -replace '/', '\') + "\bin\win32"
-    if (Test-Path -LiteralPath $winBin) { Add-UserPathEntry -Dir $winBin }
-    elseif (Test-Path -LiteralPath $win32Bin) { Add-UserPathEntry -Dir $win32Bin }
+    $installedBin = if (Test-Path -LiteralPath $winBin) { $winBin } elseif (Test-Path -LiteralPath $win32Bin) { $win32Bin } else { $null }
+    if (-not $installedBin) {
+        throw "TeX Live installation completed, but neither '$winBin' nor '$win32Bin' was found."
+    }
+
+    Set-TeXLivePathPrecedence -BinDir $installedBin
+    $installedInfo = Get-TeXLiveBinInfo -BinDir $installedBin
+    if (-not $installedInfo.IsTeXLive -or -not $installedInfo.IsFullScheme -or -not $installedInfo.HasXepersian) {
+        throw "TeX Live installation at '$installedBin' failed full-scheme verification (IsTeXLive=$($installedInfo.IsTeXLive), IsFullScheme=$($installedInfo.IsFullScheme), HasXepersian=$($installedInfo.HasXepersian), MissingTools=$($installedInfo.MissingTools -join ','))."
+    }
+    Test-TeXExecutableConsistency -ExpectedBinDir $installedBin
 }
 
 Push-Location -LiteralPath $RepoRoot
@@ -498,8 +957,9 @@ try {
             Install-WingetPackage -Id "astral-sh.uv" -DisplayName "uv"
         } catch {
             Write-Log "winget uv install failed; falling back to official Astral installer..."
-            Enable-Tls12
-            Invoke-RestMethod -Uri "https://astral.sh/uv/install.ps1" | Invoke-Expression
+            $uvInstaller = Join-Path $RepoRoot ".cache\uv-install.ps1"
+            [void](Invoke-ResilientDownload -Urls @("https://astral.sh/uv/install.ps1") -DestinationPath $uvInstaller -AllowResume $false -Description "uv installer script")
+            & $uvInstaller
             Refresh-SessionPath
         }
     }

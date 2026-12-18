@@ -20,6 +20,7 @@ MIN_NODE_VERSION = (22, 20, 0)
 REQUIRED_TEX_PACKAGES = (
     "xepersian.sty",
     "bidi.sty",
+    "array.sty",
     "biblatex.sty",
     "booktabs.sty",
     "hyperref.sty",
@@ -27,6 +28,16 @@ REQUIRED_TEX_PACKAGES = (
     "amsmath.sty",
     "graphicx.sty",
     "xcolor.sty",
+)
+
+TEX_TOOL_LABELS = (
+    "latexmk",
+    "xelatex",
+    "kpsewhich",
+    "biber",
+    "bibtex",
+    "chktex",
+    "latexindent",
 )
 
 REQUIRED_FONT_FILES = (
@@ -114,7 +125,7 @@ def resolve_executable(candidates: tuple[str, ...]) -> str | None:
     return None
 
 
-def check_executables(failures: list[str]) -> dict[str, str]:
+def check_executables(failures: list[str]) -> tuple[dict[str, str], int]:
     is_windows = os.name == "nt"
     required: list[tuple[str, tuple[str, ...]]] = [
         ("git", ("git",)),
@@ -124,6 +135,7 @@ def check_executables(failures: list[str]) -> dict[str, str]:
         ("npx", ("npx.cmd", "npx") if is_windows else ("npx",)),
         ("latexmk", ("latexmk",)),
         ("xelatex", ("xelatex",)),
+        ("kpsewhich", ("kpsewhich",)),
         ("biber", ("biber",)),
         ("bibtex", ("bibtex",)),
         ("perl", ("perl",)),
@@ -164,7 +176,138 @@ def check_executables(failures: list[str]) -> dict[str, str]:
                     f"{tool} failed `--version` (check dependencies): {' | '.join(detail)}"
                 )
 
-    return resolved
+    return resolved, len(required)
+
+
+def _norm_dir(path_str: str) -> str:
+    return os.path.normcase(str(Path(path_str).resolve().parent))
+
+
+def _check_windows_machine_path_shadowing(
+    expected_tex_dir: str, failures: list[str]
+) -> None:
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except ImportError:
+        return
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ) as key:
+            machine_path, _ = winreg.QueryValueEx(key, "Path")
+    except OSError:
+        return
+
+    if not isinstance(machine_path, str):
+        return
+
+    for raw_entry in machine_path.split(";"):
+        entry = os.path.expandvars(raw_entry.strip().strip('"'))
+        if not entry:
+            continue
+        entry_dir = Path(entry)
+        if not entry_dir.is_dir():
+            continue
+        norm_entry = os.path.normcase(str(entry_dir.resolve()))
+        if norm_entry == expected_tex_dir:
+            return
+        if (entry_dir / "xelatex.exe").is_file() or (entry_dir / "latexmk.exe").is_file():
+            failures.append(
+                "Windows System (Machine) PATH contains another TeX distribution at "
+                f"'{entry_dir}' ahead of TeX Live, so new terminals will still invoke it. "
+                "Re-run .\\setup.ps1 as Administrator (recommended) or move it below TeX Live in System Environment Variables."
+            )
+            return
+
+
+def check_tex_distribution(resolved: dict[str, str], failures: list[str]) -> None:
+    is_windows = os.name == "nt"
+    xelatex = resolved.get("xelatex")
+    kpsewhich = resolved.get("kpsewhich")
+    if not xelatex:
+        return
+
+    xe_ver = run_cmd([xelatex, "--version"], timeout=30)
+    xe_out = (xe_ver.stdout or xe_ver.stderr).strip()
+    if "miktex" in xe_out.lower() or "miktex" in xelatex.lower():
+        fix_hint = (
+            "Re-run .\\setup.ps1 (as Administrator if MiKTeX is in System PATH) or place TeX Live ahead of MiKTeX on PATH."
+            if is_windows
+            else "Ensure TeX Live (not MiKTeX) is first on PATH."
+        )
+        failures.append(
+            f"Active xelatex is MiKTeX ({xelatex}), not TeX Live. {fix_hint}"
+        )
+        return
+
+    if xe_ver.returncode != 0:
+        failures.append(f"Failed to query xelatex --version ({xelatex}): {xe_out}")
+        return
+
+    if "tex live" not in xe_out.lower():
+        first_line = xe_out.splitlines()[0] if xe_out else "unknown output"
+        failures.append(
+            f"Unexpected TeX distribution for xelatex ({xelatex}): {first_line}"
+        )
+        return
+
+    if kpsewhich:
+        kp_ver = run_cmd([kpsewhich, "--version"], timeout=30)
+        kp_out = (kp_ver.stdout or kp_ver.stderr).strip()
+        if kp_ver.returncode != 0 or "miktex" in kp_out.lower():
+            failures.append(
+                f"kpsewhich ({kpsewhich}) is not from TeX Live: {kp_out.splitlines()[0] if kp_out else 'failed'}"
+            )
+
+    expected_dir = _norm_dir(xelatex)
+    for label in TEX_TOOL_LABELS:
+        tool_path = resolved.get(label)
+        if not tool_path:
+            continue
+        if "miktex" in tool_path.lower():
+            failures.append(
+                f"TeX executable '{label}' resolved to MiKTeX ({tool_path}) instead of TeX Live."
+            )
+            continue
+        if is_windows and _norm_dir(tool_path) != expected_dir:
+            failures.append(
+                f"TeX executable '{label}' resolved to '{tool_path}', which differs from xelatex directory '{Path(xelatex).resolve().parent}'."
+            )
+
+    if is_windows:
+        _check_windows_machine_path_shadowing(expected_dir, failures)
+
+    tlmgr = resolve_executable(("tlmgr.bat", "tlmgr") if is_windows else ("tlmgr",))
+    texmf_root: Path | None = None
+    if kpsewhich:
+        root_res = run_cmd([kpsewhich, "-var-value=TEXMFROOT"], timeout=30)
+        if root_res.returncode == 0 and root_res.stdout.strip():
+            texmf_root = Path(root_res.stdout.strip())
+
+    tlpdb = (texmf_root / "tlpkg" / "texlive.tlpdb") if texmf_root else None
+    has_tlpdb = bool(tlpdb and tlpdb.is_file())
+
+    if is_windows or has_tlpdb:
+        if not tlmgr:
+            failures.append("Missing tlmgr; cannot verify TeX Live scheme-full")
+            return
+        if is_windows and _norm_dir(tlmgr) != expected_dir:
+            failures.append(
+                f"tlmgr resolved to '{tlmgr}', which differs from xelatex directory '{Path(xelatex).resolve().parent}'."
+            )
+            return
+
+        scheme_res = run_cmd([tlmgr, "info", "--only-installed", "scheme-full"], timeout=60)
+        scheme_out = (scheme_res.stdout or "") + "\n" + (scheme_res.stderr or "")
+        if scheme_res.returncode != 0 or not re.search(r"^installed:\s*Yes\b", scheme_out, re.M):
+            if "cannot setup TLPDB" in scheme_out or "usermode" in scheme_out:
+                return
+            failures.append(
+                "TeX Live is not using the required full installation scheme (scheme-full). "
+                "Install it with: tlmgr install scheme-full"
+            )
 
 
 def check_latex_packages(failures: list[str]) -> None:
@@ -342,14 +485,29 @@ def inspect_build_logs(failures: list[str]) -> None:
             failures.append("build/main.blg reports Biber errors")
 
 
+def _extract_latex_log_errors(log_path: Path) -> list[str]:
+    if not log_path.is_file():
+        return []
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    extracted: list[str] = []
+    for idx, line in enumerate(lines):
+        if line.startswith("! "):
+            extracted.append(line.strip())
+            if idx + 1 < len(lines) and lines[idx + 1].startswith("l."):
+                extracted.append(lines[idx + 1].strip())
+    return extracted[:8]
+
+
 def check_latexmk_build(failures: list[str]) -> None:
     latexmk = shutil.which("latexmk")
     if not latexmk:
         return
     res = run_cmd([latexmk], cwd=REPO_ROOT, timeout=300)
     if res.returncode != 0:
-        tail = (res.stderr or res.stdout).strip().splitlines()[-12:]
-        failures.append(f"latexmk compilation failed: {' | '.join(tail)}")
+        log_errors = _extract_latex_log_errors(REPO_ROOT / "build" / "main.log")
+        tail = (res.stderr or res.stdout).strip().splitlines()[-8:]
+        details = log_errors if log_errors else tail
+        failures.append(f"latexmk compilation failed: {' | '.join(details)}")
         return
 
     pdf_out = REPO_ROOT / "build" / "main.pdf"
@@ -383,9 +541,10 @@ def main(argv: list[str] | None = None) -> int:
     failures: list[str] = []
     print(f"[verify] Workspace root: {REPO_ROOT}")
 
-    resolved = check_executables(failures)
-    print(f"[verify] Executables resolved: {len(resolved)}/17")
+    resolved, total_required = check_executables(failures)
+    print(f"[verify] Executables resolved: {len(resolved)}/{total_required}")
 
+    check_tex_distribution(resolved, failures)
     check_latex_packages(failures)
     venv_python = check_python_env(failures)
     skills = check_skills(venv_python, failures)

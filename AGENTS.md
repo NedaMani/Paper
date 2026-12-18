@@ -80,7 +80,7 @@ Python tooling is managed with `uv` (`marker-pdf` lives under `[dependency-group
   ```
 
 ### Structural Conventions
-- **Include order**: Preserve `main.tex` preamble order (`config/metadata` → `\IfFormatAtLeastTF{2026-06-01}{}{\usepackage{array}[=v2.6]}` → `config/packages` → `config/typography` → `config/layout`) and keep `xepersian` last in `config/packages.tex`.
+- **Include order**: Preserve `main.tex` preamble order (`config/metadata` → `config/packages` → `config/typography` → `config/layout`) and keep `xepersian` last in `config/packages.tex`.
 - **Output paths**: Do not hardcode `build/` inside `.tex` files; build with `latexmk` (or `-output-directory=build`) so outputs do not clutter the project root.
 - **Labels & cross-references**: Use `sec:`, `eq:`, `fig:`, `tab:` prefixes and bind Persian nouns with `~` (e.g., `بخش~\ref{sec:label}`, `معادلهٔ~\eqref{eq:label}`, `شکل~\ref{fig:label}`, `جدول~\ref{tab:label}`).
 - **Optional patterns from the example manuscript**: Non-floating callout boxes use `\begin{center}\fbox{\begin{minipage}{.89\linewidth}\small ... \end{minipage}}\end{center}`, and structured definition/glossary items keep headings attached to definitions with `\par\penalty10000\noindent`.
