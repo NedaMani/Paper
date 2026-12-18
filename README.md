@@ -8,8 +8,6 @@
 
 # Persian Research Kit
 
-**An agent-ready toolkit for Persian academic research and writing.**
-
 Persian Research Kit is a preconfigured research workspace
 designed for AI agent harnesses such as Claude Code, Codex,
 and Antigravity.
