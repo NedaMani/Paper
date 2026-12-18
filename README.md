@@ -37,6 +37,18 @@ After setup completes:
 - Open your preferred AI agent harness in the repository root.
 - Compile the manuscript anytime with `latexmk` (output written to `build/main.pdf`).
 
+## Recommended Setup
+
+For the best AI-assisted academic research and writing experience, the recommended setup is:
+
+- An active subscription to **ChatGPT/Claude/Gemini**.
+- A **[Consensus](https://consensus.app/) Pro subscription** for academic literature discovery and evidence-based research.
+- An MCP-compatible AI agent with **Consensus MCP** configured and enabled.
+
+This combination allows the AI agent to search scientific literature, evaluate research findings, and assist with academic writing and citation management directly within the project workflow.
+
+These subscriptions are recommended, not mandatory.
+
 ## License
 The source code and LaTeX configuration are available under the [MIT License](LICENSE).
 
