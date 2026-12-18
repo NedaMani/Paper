@@ -1,21 +1,16 @@
 <img src="./intro.svg" alt="Academic Writing with LaTeX" width="100%">
 
-# Academic Paper in LaTeX
+<div dir="ltr" align=center>
 
-A Persian academic review paper comparing Active Inference
-and Reinforcement Learning under uncertainty.
+[English](./README.md) / [فارسی](./README.fa.md)
+
+</div>
+
+# Academic Paper in LaTeX
 
 This repository is shared as a practical reference for
 academic writing, research organization, and typesetting
 with LaTeX.
-
-## Features
-
-- Modular LaTeX structure
-- Persian and English typography (RTL/LTR)
-- Bibliography and citation management
-- Academic figures, tables, and equations
-- XeLaTeX compilation
 
 ## Quick Start
 
@@ -38,7 +33,6 @@ The setup script installs full TeX Live (or MacTeX on macOS), `uv` with the lock
 
 After setup completes:
 
-- Open your preferred AI agent harness in the repository root.
 - Compile the manuscript anytime with `latexmk` (output written to `build/main.pdf`).
 
 ## Recommended Setup
