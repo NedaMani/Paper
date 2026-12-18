@@ -6,11 +6,22 @@
 
 </div>
 
-# Academic Paper in LaTeX
+# Persian Research Kit
 
-This repository is shared as a practical reference for
-academic writing, research organization, and typesetting
-with LaTeX.
+**An agent-ready toolkit for Persian academic research and writing.**
+
+Persian Research Kit is a preconfigured research workspace
+designed for AI agent harnesses such as Claude Code, Codex,
+and Antigravity.
+
+It brings together LaTeX, research workflows, agent skills,
+document processing tools, and citation management in a
+single, ready-to-use environment.
+
+From topic discovery and literature review to manuscript
+writing and academic typesetting, the toolkit is designed
+to streamline the entire research workflow while keeping
+the researcher in control.
 
 ## Quick Start
 
