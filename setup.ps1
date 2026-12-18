@@ -98,6 +98,7 @@ function Refresh-SessionPath {
         (Join-Path $env:ProgramFiles "Pandoc"),
         (Join-Path $env:ProgramFiles "Inkscape\bin"),
         (Join-Path $env:ProgramFiles "gs\*\bin"),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "gs\*\bin" }),
         "C:\texlive\*\bin\windows",
         "C:\texlive\*\bin\win32",
         (Join-Path $env:LOCALAPPDATA "texlive\*\bin\windows"),
@@ -165,13 +166,212 @@ function Install-WingetPackage {
         "--accept-package-agreements", "--accept-source-agreements",
         "--silent", "--disable-interactivity"
     )
-    & winget @wingetArgs
+    $outputLines = @()
+    & winget @wingetArgs 2>&1 | Tee-Object -Variable outputLines | Out-Host
     $code = $LASTEXITCODE
-    # 0 = installed, -1978335189 (0x8A15002B) = already installed with no upgrade
-    if ($code -ne 0 -and $code -ne -1978335189) {
-        throw "winget failed installing $DisplayName ($Id) with exit code $code. If elevation is required, rerun PowerShell as Administrator."
+    $outputText = ($outputLines | ForEach-Object { $_.ToString() }) -join "`n"
+
+    # 0 = installed
+    # -1978335189 (0x8A15002B) = already installed with no applicable upgrade
+    # -1978335183 (0x8A150031) = package already installed
+    if ($code -eq 0 -or $code -eq -1978335189 -or $code -eq -1978335183) {
+        Refresh-SessionPath
+        return
     }
+
+    # -1978335212 (0x8A150014) = APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
+    if ($code -eq -1978335212 -or $outputText -match 'No package found matching input criteria') {
+        throw "WinGet package '$Id' ($DisplayName) was not found in the configured sources (exit code $code). Run 'winget source update' and 'winget search $DisplayName' to check if the package ID has changed."
+    }
+
+    # -1978335216 (0x8A150010) = ADMIN_REQUIRED, -1978335215 (0x8A150011) = USER_CANCELLED, 5 = ERROR_ACCESS_DENIED
+    if ($code -in @(-1978335216, -1978335215, 5) -or $outputText -match 'Access is denied|requires elevation|Run as administrator') {
+        throw "Permission denied or elevation required while installing $DisplayName ($Id) (exit code $code). Re-run PowerShell as Administrator and retry."
+    }
+
+    # -1978335226 (0x8A150006) = DOWNLOAD_FAILED, -1978335197 (0x8A150023) = SOURCE_DATA_INTEGRITY, -1978335177 (0x8A150037) = NO_INTERNET_CONNECTION
+    if ($code -in @(-1978335226, -1978335197, -1978335177) -or $outputText -match 'no internet|network|timed out|connection|download failed|HTTP status') {
+        throw "Network or download failure while installing $DisplayName ($Id) (exit code $code). Check your internet connection, proxy/firewall settings, or run 'winget source update' and retry."
+    }
+
+    throw "Installation of $DisplayName ($Id) failed with WinGet exit code $code. Check the setup log at '$LogFile' for details."
+}
+
+function Find-GhostscriptExecutable {
+    foreach ($cmdName in @("gswin64c", "gswin32c", "gs")) {
+        $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($cmd) {
+            return $cmd.Source
+        }
+    }
+
+    $candidateDirs = New-Object 'System.Collections.Generic.List[string]'
+    $gsRootPatterns = @((Join-Path $env:ProgramFiles "gs\*\bin"))
+    if (${env:ProgramFiles(x86)}) {
+        $gsRootPatterns += (Join-Path ${env:ProgramFiles(x86)} "gs\*\bin")
+    }
+    foreach ($pattern in $gsRootPatterns) {
+        Get-Item -Path $pattern -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSIsContainer } |
+            Sort-Object FullName -Descending |
+            ForEach-Object { $candidateDirs.Add($_.FullName) }
+    }
+
+    $regPaths = @(
+        "HKLM:\SOFTWARE\Artifex\GPL Ghostscript\*",
+        "HKLM:\SOFTWARE\GPL Ghostscript\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Artifex\GPL Ghostscript\*",
+        "HKLM:\SOFTWARE\WOW6432Node\GPL Ghostscript\*",
+        "HKCU:\SOFTWARE\Artifex\GPL Ghostscript\*",
+        "HKCU:\SOFTWARE\GPL Ghostscript\*"
+    )
+    foreach ($regPattern in $regPaths) {
+        Get-ItemProperty -Path $regPattern -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.GS_DLL) {
+                $dllDir = Split-Path -Parent $_.GS_DLL
+                if ($dllDir -and (Test-Path -LiteralPath $dllDir)) {
+                    $candidateDirs.Add($dllDir)
+                }
+            }
+        }
+    }
+
+    foreach ($dir in $candidateDirs) {
+        foreach ($exeName in @("gswin64c.exe", "gswin32c.exe", "gs.exe")) {
+            $exePath = Join-Path $dir $exeName
+            if (Test-Path -LiteralPath $exePath) {
+                Add-UserPathEntry -Dir $dir
+                return $exePath
+            }
+        }
+    }
+
+    return $null
+}
+
+function Get-GhostscriptAssetPattern {
+    $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    switch ($arch) {
+        "X64"   { return @{ Pattern = '^gs\d+w64\.exe$'; Label = "Windows x64 (64-bit)" } }
+        "Arm64" { return @{ Pattern = '^gs\d+w64\.exe$'; Label = "Windows ARM64 (via x64 installer)" } }
+        "X86"   { return @{ Pattern = '^gs\d+w32\.exe$'; Label = "Windows x86 (32-bit)" } }
+        default {
+            if ([Environment]::Is64BitOperatingSystem) {
+                return @{ Pattern = '^gs\d+w64\.exe$'; Label = "64-bit Windows ($arch)" }
+            }
+            return @{ Pattern = '^gs\d+w32\.exe$'; Label = "32-bit Windows ($arch)" }
+        }
+    }
+}
+
+function Install-GhostscriptWindows {
+    $existingGs = Find-GhostscriptExecutable
+    if ($existingGs) {
+        $verOut = (& $existingGs --version 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $verOut) {
+            Write-Log "Existing Ghostscript detected ($existingGs, version $($verOut.Trim()))."
+            return
+        }
+        Write-Warning "Found Ghostscript at '$existingGs' but '--version' check failed (exit code $LASTEXITCODE); proceeding with installer."
+    }
+
+    Enable-Tls12
+    $releaseApi = "https://api.github.com/repos/ArtifexSoftware/ghostpdl-downloads/releases/latest"
+    Write-Log "Querying official Artifex Ghostscript releases ($releaseApi)..."
+    try {
+        $release = Invoke-RestMethod -Uri $releaseApi -Headers @{ "User-Agent" = "Paper-Bootstrap" }
+    } catch {
+        throw "Network failure querying Ghostscript releases at '$releaseApi': $($_.Exception.Message). Check your internet connection, proxy/firewall, or GitHub API rate limit and retry."
+    }
+
+    $archInfo = Get-GhostscriptAssetPattern
+    $asset = $release.assets | Where-Object { $_.name -match $archInfo.Pattern } | Select-Object -First 1
+    if (-not $asset) {
+        throw "Could not find a Ghostscript installer matching '$($archInfo.Pattern)' for $($archInfo.Label) in release '$($release.tag_name)'."
+    }
+
+    $gsCacheDir = Join-Path $RepoRoot ".cache\ghostscript"
+    New-Item -ItemType Directory -Force -Path $gsCacheDir | Out-Null
+    $installerPath = Join-Path $gsCacheDir $asset.name
+    $installerPart = "$installerPath.part"
+
+    $expectedSha512 = $null
+    $shaAsset = $release.assets | Where-Object { $_.name -eq "SHA512SUMS" } | Select-Object -First 1
+    if ($shaAsset) {
+        try {
+            $shaRaw = Invoke-RestMethod -Uri $shaAsset.browser_download_url -Headers @{ "User-Agent" = "Paper-Bootstrap" }
+            $shaText = if ($shaRaw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($shaRaw) } else { [string]$shaRaw }
+            foreach ($line in ($shaText -split "`r?`n")) {
+                if ($line -match '^([0-9a-fA-F]{128})\s+\*?(.+)$' -and $Matches[2].Trim() -eq $asset.name) {
+                    $expectedSha512 = $Matches[1].ToLowerInvariant()
+                    break
+                }
+            }
+        } catch {
+            Write-Warning "Could not fetch SHA512SUMS for verification: $($_.Exception.Message)"
+        }
+    }
+
+    if ((Test-Path -LiteralPath $installerPath) -and $expectedSha512) {
+        $cachedHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA512).Hash.ToLowerInvariant()
+        if ($cachedHash -ne $expectedSha512) {
+            Write-Log "Cached $($asset.name) failed SHA-512 check; re-downloading..."
+            Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $installerPath)) {
+        Write-Log "Downloading Ghostscript $($release.tag_name) ($($asset.name)) for $($archInfo.Label)..."
+        if (Test-Path -LiteralPath $installerPart) {
+            Remove-Item -LiteralPath $installerPart -Force -ErrorAction SilentlyContinue
+        }
+        try {
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installerPart -Headers @{ "User-Agent" = "Paper-Bootstrap" }
+            Move-Item -LiteralPath $installerPart -Destination $installerPath -Force
+        } catch {
+            Remove-Item -LiteralPath $installerPart -Force -ErrorAction SilentlyContinue
+            throw "Network failure downloading Ghostscript installer '$($asset.browser_download_url)': $($_.Exception.Message)"
+        }
+
+        if ($expectedSha512) {
+            $actualHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA512).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedSha512) {
+                Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+                throw "SHA-512 checksum mismatch for '$($asset.name)' (expected $expectedSha512, got $actualHash). The corrupted file was removed; re-run .\setup.ps1 to retry."
+            }
+        }
+    } else {
+        Write-Log "Using cached Ghostscript installer: $installerPath"
+    }
+
+    # Artifex disabled silent (/S) installation in AGPL Ghostscript 10.01.0+ Windows installers.
+    Write-Log "Launching official Ghostscript installer ($($asset.name))."
+    Write-Log "Note: Artifex AGPL 10.01.0+ installers do not support silent (/S) mode; please complete the installer wizard."
+    try {
+        $proc = Start-Process -FilePath $installerPath -Wait -PassThru
+    } catch [System.ComponentModel.Win32Exception] {
+        $win32Code = $_.Exception.NativeErrorCode
+        if ($win32Code -in @(1223, 5, 740)) {
+            throw "Permission denied or UAC prompt cancelled while launching Ghostscript installer (Win32 error $win32Code). Re-run PowerShell as Administrator or accept the UAC prompt."
+        }
+        throw "Failed to launch Ghostscript installer '$installerPath' (Win32 error $win32Code): $($_.Exception.Message)"
+    }
+
+    if ($proc.ExitCode -ne 0) {
+        throw "Ghostscript installer exited with code $($proc.ExitCode). If you cancelled the wizard, re-run .\setup.ps1 to resume without re-downloading."
+    }
+
     Refresh-SessionPath
+    $installedGs = Find-GhostscriptExecutable
+    if (-not $installedGs) {
+        throw "Ghostscript installation completed, but neither gswin64c.exe nor gswin32c.exe was found on PATH, in Program Files\gs, or in the Windows Registry. Add Ghostscript's bin directory to PATH and re-run .\setup.ps1."
+    }
+
+    $gsVer = (& $installedGs --version 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $gsVer) {
+        throw "Ghostscript executable '$installedGs' failed verification ('--version' exited with code $LASTEXITCODE)."
+    }
+    Write-Log "Verified Ghostscript: $installedGs (version $($gsVer.Trim()))"
 }
 
 function Install-FullTeXLiveWindows {
@@ -320,9 +520,7 @@ try {
     if (-not (Get-Command pdfinfo -ErrorAction SilentlyContinue)) {
         Install-WingetPackage -Id "oschwartz10612.Poppler" -DisplayName "Poppler"
     }
-    if (-not (Get-Command gswin64c -ErrorAction SilentlyContinue) -and -not (Get-Command gswin32c -ErrorAction SilentlyContinue) -and -not (Get-Command gs -ErrorAction SilentlyContinue)) {
-        Install-WingetPackage -Id "ArtifexSoftware.GhostScript" -DisplayName "Ghostscript"
-    }
+    Install-GhostscriptWindows
     if (-not (Get-Command inkscape -ErrorAction SilentlyContinue)) {
         Install-WingetPackage -Id "Inkscape.Inkscape" -DisplayName "Inkscape"
     }
