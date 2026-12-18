@@ -485,35 +485,171 @@ def inspect_build_logs(failures: list[str]) -> None:
             failures.append("build/main.blg reports Biber errors")
 
 
+def save_diagnostic_log(
+    name: str, cmd: list[str], res: subprocess.CompletedProcess[str]
+) -> Path:
+    """Persist complete command stdout/stderr for post-failure inspection."""
+    log_dir = REPO_ROOT / ".cache" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / f"verify-{name}.log"
+    parts = [
+        f"Command: {' '.join(cmd)}",
+        f"Return code: {res.returncode}",
+        "",
+        "=== STDOUT ===",
+        res.stdout or "",
+        "",
+        "=== STDERR ===",
+        res.stderr or "",
+    ]
+    log_file.write_text("\n".join(parts), encoding="utf-8", errors="replace")
+    return log_file
+
+
+_FILE_LINE_ERROR_RE = re.compile(
+    r"^(?P<file>(?:[A-Za-z]:)?[^:\r\n]+\.(?:tex|sty|cls|def|ltx|fd|bib|cfg|clo|bbx|cbx|lbx)):"
+    r"(?P<line>\d+):\s*(?P<msg>.+)$"
+)
+_WARNING_PREFIX_RE = re.compile(
+    r"^(?:LaTeX|Package|Class)\s+.*Warning:|^(?:Overfull|Underfull)\s+\\"
+)
+
+
+def extract_first_latex_error(
+    log_text: str, stdout_text: str = "", stderr_text: str = ""
+) -> str | None:
+    """Extract the first actionable fatal LaTeX/XeTeX/Biber error, ignoring warnings."""
+    for source in (log_text, stdout_text, stderr_text):
+        if not source:
+            continue
+        lines = source.splitlines()
+        for idx, raw_line in enumerate(lines):
+            line = raw_line.strip()
+            if not line or _WARNING_PREFIX_RE.match(line):
+                continue
+
+            m = _FILE_LINE_ERROR_RE.match(line)
+            if m:
+                snippet = [line]
+                for offset in range(1, 4):
+                    if idx + offset >= len(lines):
+                        break
+                    nxt = lines[idx + offset].strip()
+                    if not nxt:
+                        continue
+                    snippet.append(nxt)
+                    if nxt.startswith("l."):
+                        break
+                return " | ".join(snippet)
+
+            if line.startswith("! "):
+                snippet = [line]
+                for offset in range(1, 4):
+                    if idx + offset >= len(lines):
+                        break
+                    nxt = lines[idx + offset].strip()
+                    if nxt.startswith("l."):
+                        snippet.append(nxt)
+                        break
+                    if nxt and len(snippet) < 2:
+                        snippet.append(nxt)
+                return " | ".join(snippet)
+
+        for raw_line in lines:
+            line = raw_line.strip()
+            if re.match(r"^\[\d+\]\s+.*>\s+ERROR\s+-", line):
+                return line
+
+    return None
+
+
 def _extract_latex_log_errors(log_path: Path) -> list[str]:
     if not log_path.is_file():
         return []
-    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    extracted: list[str] = []
-    for idx, line in enumerate(lines):
-        if line.startswith("! "):
-            extracted.append(line.strip())
-            if idx + 1 < len(lines) and lines[idx + 1].startswith("l."):
-                extracted.append(lines[idx + 1].strip())
-    return extracted[:8]
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    first = extract_first_latex_error(text)
+    return [first] if first else []
 
 
-def check_latexmk_build(failures: list[str]) -> None:
+def check_xepersian_smoke(failures: list[str]) -> Path | None:
+    """Run a minimal XePersian + array + tabular smoke test isolated from build/."""
+    xelatex = shutil.which("xelatex")
+    if not xelatex:
+        return None
+
+    font_dir = (REPO_ROOT / "fonts").resolve().as_posix() + "/"
+    tex_source = (
+        "\\documentclass{article}\n"
+        "\\usepackage{array}\n"
+        "\\usepackage{xepersian}\n"
+        "\\providecommand{\\UseMathForPositioningText}{}\n"
+        f"\\settextfont[Path={font_dir}]{{XB-Zar.ttf}}\n"
+        "\\begin{document}\n"
+        "آزمایش \\begin{tabular}{@{}cc@{}} الف & ب \\\\ \\end{tabular}\n"
+        "\\end{document}\n"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="paper-xep-smoke-") as tmp:
+        tmp_dir = Path(tmp)
+        tex_path = tmp_dir / "smoke.tex"
+        tex_path.write_text(tex_source, encoding="utf-8")
+        cmd = [
+            xelatex,
+            "-interaction=nonstopmode",
+            "-halt-on-error",
+            "-file-line-error",
+            "smoke.tex",
+        ]
+        res = run_cmd(cmd, cwd=tmp_dir, timeout=120)
+        diag_log = save_diagnostic_log("xepersian-smoke", cmd, res)
+
+        smoke_log_path = tmp_dir / "smoke.log"
+        smoke_log_text = (
+            smoke_log_path.read_text(encoding="utf-8", errors="replace")
+            if smoke_log_path.is_file()
+            else ""
+        )
+        smoke_pdf = tmp_dir / "smoke.pdf"
+        if res.returncode != 0 or not smoke_pdf.is_file() or smoke_pdf.stat().st_size == 0:
+            first_err = extract_first_latex_error(smoke_log_text, res.stdout, res.stderr)
+            if not first_err:
+                tail = (res.stderr or res.stdout).strip().splitlines()[-5:]
+                first_err = " | ".join(tail) if tail else f"exit code {res.returncode}"
+            failures.append(
+                f"XePersian tabular smoke test failed: {first_err} (full log: {diag_log})"
+            )
+        return diag_log
+
+
+def check_latexmk_build(failures: list[str]) -> Path | None:
     latexmk = shutil.which("latexmk")
     if not latexmk:
-        return
-    res = run_cmd([latexmk], cwd=REPO_ROOT, timeout=300)
+        return None
+    cmd = [latexmk]
+    res = run_cmd(cmd, cwd=REPO_ROOT, timeout=300)
+    diag_log = save_diagnostic_log("latexmk", cmd, res)
     if res.returncode != 0:
-        log_errors = _extract_latex_log_errors(REPO_ROOT / "build" / "main.log")
-        tail = (res.stderr or res.stdout).strip().splitlines()[-8:]
-        details = log_errors if log_errors else tail
-        failures.append(f"latexmk compilation failed: {' | '.join(details)}")
-        return
+        log_path = REPO_ROOT / "build" / "main.log"
+        log_text = (
+            log_path.read_text(encoding="utf-8", errors="replace")
+            if log_path.is_file()
+            else ""
+        )
+        first_err = extract_first_latex_error(log_text, res.stdout, res.stderr)
+        if not first_err:
+            tail = (res.stderr or res.stdout).strip().splitlines()[-8:]
+            first_err = " | ".join(tail) if tail else f"exit code {res.returncode}"
+        failures.append(
+            f"latexmk compilation failed: {first_err} (full log: {diag_log})"
+        )
+        return diag_log
 
     pdf_out = REPO_ROOT / "build" / "main.pdf"
     if not pdf_out.is_file() or pdf_out.stat().st_size == 0:
-        failures.append("Expected PDF output build/main.pdf is missing or empty")
-        return
+        failures.append(
+            f"Expected PDF output build/main.pdf is missing or empty (full log: {diag_log})"
+        )
+        return diag_log
 
     pdfinfo = shutil.which("pdfinfo")
     if pdfinfo:
@@ -522,6 +658,7 @@ def check_latexmk_build(failures: list[str]) -> None:
             failures.append("build/main.pdf failed pdfinfo page count validation")
 
     inspect_build_logs(failures)
+    return diag_log
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -536,7 +673,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip full latexmk build check (intended only for targeted test runs).",
     )
+    parser.add_argument(
+        "--smoke-only",
+        action="store_true",
+        help="Run toolchain checks and smoke tests without full manuscript latexmk build.",
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Verification-only mode (default behavior; never installs or downloads dependencies).",
+    )
     args = parser.parse_args(argv)
+    if args.smoke_only:
+        args.skip_latexmk = True
 
     failures: list[str] = []
     print(f"[verify] Workspace root: {REPO_ROOT}")
@@ -551,6 +700,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[verify] Skills verified from lockfile: {len(skills)}")
 
     check_fonts(failures)
+
+    print("[verify] Running XePersian tabular smoke test...")
+    check_xepersian_smoke(failures)
 
     if not args.skip_marker:
         print("[verify] Running Marker PDF smoke test...")

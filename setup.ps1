@@ -1,6 +1,12 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param()
+param(
+    [switch]$VerifyOnly,
+    [switch]$NoElevate,
+    [switch]$ElevatedChild,
+    [string]$CallerWorkingDirectory = "",
+    [string]$PreferredTeXLiveBinDir = ""
+)
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -9,7 +15,13 @@ if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
     throw "setup.ps1 is for Windows 11. On Linux/macOS, run ./setup.sh instead."
 }
 
+$CallerDir = if ($CallerWorkingDirectory -and (Test-Path -LiteralPath $CallerWorkingDirectory)) {
+    $CallerWorkingDirectory
+} else {
+    (Get-Location).Path
+}
 $RepoRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$ScriptPath = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
 $LogDir = Join-Path $RepoRoot ".cache\logs"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $Timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -315,6 +327,89 @@ function Invoke-ResilientJsonRequest {
     return ($text | ConvertFrom-Json)
 }
 
+function Send-EnvironmentChangeNotification {
+    try {
+        if (-not ("PaperWin32.NativeMethods" -as [type])) {
+            Add-Type -Namespace "PaperWin32" -Name "NativeMethods" -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeoutW(
+    System.IntPtr hWnd,
+    uint Msg,
+    System.UIntPtr wParam,
+    string lParam,
+    uint fuFlags,
+    uint uTimeout,
+    out System.UIntPtr lpdwResult);
+'@ -ErrorAction Stop
+        }
+        $result = [System.UIntPtr]::Zero
+        [void][PaperWin32.NativeMethods]::SendMessageTimeoutW(
+            [IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 0x0002, 5000, [ref]$result
+        )
+    } catch {
+        # Best-effort notification; registry persistence already succeeded.
+    }
+}
+
+function Get-RegistryPathRaw {
+    param(
+        [ValidateSet("User", "Machine")]
+        [string]$Scope
+    )
+    $hive = if ($Scope -eq "Machine") { [Microsoft.Win32.RegistryHive]::LocalMachine } else { [Microsoft.Win32.RegistryHive]::CurrentUser }
+    $subKeyPath = if ($Scope -eq "Machine") { "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" } else { "Environment" }
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, [Microsoft.Win32.RegistryView]::Default)
+    try {
+        $subKey = $baseKey.OpenSubKey($subKeyPath, $false)
+        if (-not $subKey) { return @{ Value = ""; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } }
+        try {
+            $val = $subKey.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $kind = try { $subKey.GetValueKind("Path") } catch { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            return @{ Value = [string]$val; Kind = $kind }
+        } finally {
+            $subKey.Dispose()
+        }
+    } finally {
+        $baseKey.Dispose()
+    }
+}
+
+function Set-RegistryPathRaw {
+    param(
+        [ValidateSet("User", "Machine")]
+        [string]$Scope,
+        [string]$Value,
+        [Microsoft.Win32.RegistryValueKind]$Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    )
+    $hive = if ($Scope -eq "Machine") { [Microsoft.Win32.RegistryHive]::LocalMachine } else { [Microsoft.Win32.RegistryHive]::CurrentUser }
+    $subKeyPath = if ($Scope -eq "Machine") { "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" } else { "Environment" }
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, [Microsoft.Win32.RegistryView]::Default)
+    try {
+        $subKey = $baseKey.OpenSubKey($subKeyPath, $true)
+        if (-not $subKey) { throw "Could not open $Scope environment registry key for writing." }
+        try {
+            $targetKind = if ($Value -match '%[^%]+%' -or $Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                [Microsoft.Win32.RegistryValueKind]::ExpandString
+            } else {
+                [Microsoft.Win32.RegistryValueKind]::String
+            }
+            $subKey.SetValue("Path", $Value, $targetKind)
+        } finally {
+            $subKey.Dispose()
+        }
+    } finally {
+        $baseKey.Dispose()
+    }
+    Send-EnvironmentChangeNotification
+}
+
+function Expand-AndNormalizeDir {
+    param([string]$Entry)
+    if (-not $Entry) { return "" }
+    $expanded = [Environment]::ExpandEnvironmentVariables($Entry.Trim().Trim('"')).Trim().TrimEnd('\')
+    return $expanded
+}
+
 function Set-PathEntry {
     param(
         [string]$Dir,
@@ -324,36 +419,40 @@ function Set-PathEntry {
     )
     if (-not (Test-Path -LiteralPath $Dir)) { return }
     $resolved = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\')
-    $currentScopePath = [Environment]::GetEnvironmentVariable("Path", $Scope)
+    $regInfo = Get-RegistryPathRaw -Scope $Scope
+    $currentScopePath = $regInfo.Value
     $parts = @()
     if ($currentScopePath) {
         $parts = @($currentScopePath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' })
     }
 
     if ($Prepend) {
-        $filtered = @($parts | Where-Object { $_.TrimEnd('\') -ine $resolved })
-        $newScopePath = if ($filtered.Count -gt 0) { (@($resolved) + $filtered) -join ';' } else { $resolved }
-        if ($newScopePath -ne $currentScopePath) {
-            [Environment]::SetEnvironmentVariable("Path", $newScopePath, $Scope)
+        $alreadyFirst = ($parts.Count -gt 0) -and ((Expand-AndNormalizeDir $parts[0]) -ieq $resolved)
+        if (-not $alreadyFirst) {
+            $filtered = @($parts | Where-Object { (Expand-AndNormalizeDir $_) -ine $resolved })
+            $newScopePath = if ($filtered.Count -gt 0) { (@($resolved) + $filtered) -join ';' } else { $resolved }
+            if ($newScopePath -ne $currentScopePath) {
+                Set-RegistryPathRaw -Scope $Scope -Value $newScopePath -Kind $regInfo.Kind
+            }
         }
-        $sessionParts = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' -and $_.TrimEnd('\') -ine $resolved })
+        $sessionParts = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' -and (Expand-AndNormalizeDir $_) -ine $resolved })
         $env:PATH = (@($resolved) + $sessionParts) -join ';'
     } else {
         $exists = $false
         foreach ($p in $parts) {
-            if ($p.TrimEnd('\') -ieq $resolved) {
+            if ((Expand-AndNormalizeDir $p) -ieq $resolved) {
                 $exists = $true
                 break
             }
         }
         if (-not $exists) {
             $newScopePath = if ($parts.Count -gt 0) { ($parts + $resolved) -join ';' } else { $resolved }
-            [Environment]::SetEnvironmentVariable("Path", $newScopePath, $Scope)
+            Set-RegistryPathRaw -Scope $Scope -Value $newScopePath -Kind $regInfo.Kind
         }
         $sessionParts = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' })
         $inSession = $false
         foreach ($p in $sessionParts) {
-            if ($p.TrimEnd('\') -ieq $resolved) {
+            if ((Expand-AndNormalizeDir $p) -ieq $resolved) {
                 $inSession = $true
                 break
             }
@@ -649,6 +748,13 @@ function Get-TeXLiveBinCandidates {
     $candidates = New-Object 'System.Collections.Generic.List[string]'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
+    if ($PreferredTeXLiveBinDir -and (Test-Path -LiteralPath $PreferredTeXLiveBinDir)) {
+        $prefNorm = (Resolve-Path -LiteralPath $PreferredTeXLiveBinDir).Path.TrimEnd('\')
+        if ($prefNorm -and $seen.Add($prefNorm)) {
+            $candidates.Add($prefNorm)
+        }
+    }
+
     $xeCmd = Get-Command xelatex -ErrorAction SilentlyContinue
     if ($xeCmd -and $xeCmd.Source -and ($xeCmd.Source -notmatch '(?i)miktex')) {
         $xeDir = (Split-Path -Parent $xeCmd.Source).TrimEnd('\')
@@ -739,27 +845,147 @@ function Get-TeXLiveBinInfo {
     return [pscustomobject]$info
 }
 
+function Get-MachinePathShadowingTeXDirs {
+    param([string]$TargetTeXLiveBinDir = "")
+
+    $targetNorm = if ($TargetTeXLiveBinDir -and (Test-Path -LiteralPath $TargetTeXLiveBinDir)) {
+        (Resolve-Path -LiteralPath $TargetTeXLiveBinDir).Path.TrimEnd('\')
+    } else {
+        $TargetTeXLiveBinDir.TrimEnd('\')
+    }
+
+    $shadowDirs = New-Object 'System.Collections.Generic.List[string]'
+    $regInfo = Get-RegistryPathRaw -Scope "Machine"
+    if (-not $regInfo.Value) { return @() }
+
+    foreach ($rawEntry in ($regInfo.Value -split ';')) {
+        $expanded = Expand-AndNormalizeDir $rawEntry
+        if (-not $expanded -or -not (Test-Path -LiteralPath $expanded)) { continue }
+        $resolvedEntry = try { (Resolve-Path -LiteralPath $expanded).Path.TrimEnd('\') } catch { $expanded }
+
+        if ($targetNorm -and ($resolvedEntry -ieq $targetNorm)) {
+            # Target TeX Live directory appears in Machine PATH before any remaining entries.
+            return @($shadowDirs)
+        }
+
+        $hasTeXExe = (Test-Path -LiteralPath (Join-Path $resolvedEntry "xelatex.exe")) -or
+                     (Test-Path -LiteralPath (Join-Path $resolvedEntry "latexmk.exe"))
+        if ($hasTeXExe) {
+            $shadowDirs.Add($resolvedEntry)
+        }
+    }
+    return @($shadowDirs)
+}
+
+function Test-MachinePathModificationNeeded {
+    param([string]$TargetTeXLiveBinDir = "")
+    $shadows = @(Get-MachinePathShadowingTeXDirs -TargetTeXLiveBinDir $TargetTeXLiveBinDir)
+    return ($shadows.Count -gt 0)
+}
+
+function Get-PowerShellExecutablePath {
+    try {
+        $procPath = (Get-Process -Id $PID).Path
+        if ($procPath -and (Test-Path -LiteralPath $procPath)) {
+            return $procPath
+        }
+    } catch {}
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        $pwsh = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+        if ($pwsh) { return $pwsh.Source }
+    }
+    $winPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (Test-Path -LiteralPath $winPs) { return $winPs }
+    return "powershell.exe"
+}
+
+function Invoke-SelfElevate {
+    param(
+        [string]$Reason,
+        [string]$TargetTeXLiveBinDir = ""
+    )
+    if (Test-IsAdministrator) { return }
+    if ($ElevatedChild) {
+        throw "Elevation was attempted, but the elevated child process is still not running as Administrator."
+    }
+    if ($NoElevate) {
+        throw "$Reason Re-run .\setup.ps1 without -NoElevate (or from an Administrator PowerShell terminal)."
+    }
+
+    $psExe = Get-PowerShellExecutablePath
+    $scriptLit = $ScriptPath.Replace("'", "''")
+    $wdLit = $CallerDir.Replace("'", "''")
+    $childArgs = New-Object 'System.Collections.Generic.List[string]'
+    $childArgs.Add("-ElevatedChild")
+    $childArgs.Add("-CallerWorkingDirectory '$wdLit'")
+    if ($VerifyOnly) { $childArgs.Add("-VerifyOnly") }
+    if ($TargetTeXLiveBinDir) {
+        $tlLit = $TargetTeXLiveBinDir.Replace("'", "''")
+        $childArgs.Add("-PreferredTeXLiveBinDir '$tlLit'")
+    }
+
+    $cmdText = @"
+`$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath '$wdLit'
+try {
+    & '$scriptLit' $($childArgs -join ' ')
+    if (`$null -ne `$LASTEXITCODE) { exit [int]`$LASTEXITCODE } else { exit 0 }
+} catch {
+    Write-Error `$_.Exception.Message
+    exit 1
+}
+"@
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmdText))
+
+    Write-Log "$Reason"
+    Write-Log "Requesting Administrator privileges via Windows UAC..."
+    try {
+        $proc = Start-Process -FilePath $psExe -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encoded) -Verb RunAs -WorkingDirectory $CallerDir -Wait -PassThru
+    } catch [System.ComponentModel.Win32Exception] {
+        $win32Code = $_.Exception.NativeErrorCode
+        if ($win32Code -eq 1223) {
+            Write-Host ""
+            Write-Warning "UAC elevation was cancelled by the user (Win32 error 1223). System (Machine) PATH was not modified."
+            Write-Host "Actionable next steps:"
+            Write-Host "  1. Re-run .\setup.ps1 and accept the UAC prompt to place TeX Live ahead of MiKTeX in System PATH (without uninstalling MiKTeX), OR"
+            Write-Host "  2. Manually move TeX Live's bin\windows directory above MiKTeX in System Environment Variables."
+            if ($TranscriptStarted) {
+                try { Stop-Transcript | Out-Null } catch {}
+                $script:TranscriptStarted = $false
+            }
+            exit 1223
+        }
+        throw "Failed to launch elevated PowerShell process (Win32 error $win32Code): $($_.Exception.Message)"
+    }
+
+    $exitCode = if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { 0 }
+    if ($exitCode -ne 0) {
+        Write-Warning "Elevated setup process exited with code $exitCode. Check logs under '$LogDir' for details."
+    } else {
+        Write-Log "Elevated setup process completed successfully."
+    }
+    if ($TranscriptStarted) {
+        try { Stop-Transcript | Out-Null } catch {}
+        $script:TranscriptStarted = $false
+    }
+    exit $exitCode
+}
+
 function Set-TeXLivePathPrecedence {
     param([string]$BinDir)
 
     $resolved = (Resolve-Path -LiteralPath $BinDir).Path.TrimEnd('\')
-    if (Test-IsAdministrator) {
-        Set-PathEntry -Dir $resolved -Scope "Machine" -Prepend
+    $shadows = @(Get-MachinePathShadowingTeXDirs -TargetTeXLiveBinDir $resolved)
+    if ($shadows.Count -gt 0) {
+        if (Test-IsAdministrator) {
+            Write-Log "Placing TeX Live ('$resolved') ahead of conflicting System PATH TeX entries ($($shadows -join ', '))..."
+            Set-PathEntry -Dir $resolved -Scope "Machine" -Prepend
+        } else {
+            Set-PathEntry -Dir $resolved -Scope "User" -Prepend
+            Write-Warning "System (Machine) PATH contains conflicting TeX directory ($($shadows -join ', ')) ahead of TeX Live, which Windows evaluates before User PATH in new terminals. Re-run .\setup.ps1 and accept UAC elevation so TeX Live precedes it in System PATH without removing MiKTeX."
+        }
     } else {
         Set-PathEntry -Dir $resolved -Scope "User" -Prepend
-
-        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-        if ($machinePath) {
-            foreach ($entry in ($machinePath -split ';')) {
-                $trimmed = $entry.Trim().TrimEnd('\')
-                if (-not $trimmed -or ($trimmed -ieq $resolved)) { continue }
-                $hasShadowExe = (Test-Path -LiteralPath (Join-Path $trimmed "xelatex.exe")) -or
-                                (Test-Path -LiteralPath (Join-Path $trimmed "latexmk.exe"))
-                if ($hasShadowExe) {
-                    Write-Warning "System (Machine) PATH contains '$trimmed' which Windows evaluates before User PATH in new terminals. Re-run .\setup.ps1 as Administrator so TeX Live precedes it in System PATH without removing MiKTeX, or move '$trimmed' below '$resolved' in System Environment Variables."
-                }
-            }
-        }
     }
 }
 
@@ -945,6 +1171,40 @@ try {
     Write-Log "Log file: $LogFile"
 
     Refresh-SessionPath
+
+    if ($VerifyOnly) {
+        Write-Log "Running in verification-only mode (no installations or downloads will be performed)."
+        $verifyScript = Join-Path $RepoRoot "scripts\verify_env.py"
+        if (Get-Command uv -ErrorAction SilentlyContinue) {
+            & uv run --no-sync python $verifyScript --verify-only
+        } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+            & python $verifyScript --verify-only
+        } else {
+            throw "Neither 'uv' nor 'python' is available on PATH to run '$verifyScript'."
+        }
+        $verifyExit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        if ($verifyExit -ne 0) {
+            throw "Environment verification failed (exit code $verifyExit)."
+        }
+        Write-Log "Verification-only check passed!"
+        return
+    }
+
+    # Detect existing TeX Live & conflicting TeX distributions early so we only elevate if Machine PATH needs updating.
+    $detectedTeXLiveBin = ""
+    foreach ($candidateDir in (Get-TeXLiveBinCandidates)) {
+        $candInfo = Get-TeXLiveBinInfo -BinDir $candidateDir
+        if ($candInfo.IsTeXLive) {
+            $detectedTeXLiveBin = $candInfo.BinDir
+            break
+        }
+    }
+    if ((Test-MachinePathModificationNeeded -TargetTeXLiveBinDir $detectedTeXLiveBin) -and -not (Test-IsAdministrator)) {
+        $shadows = @(Get-MachinePathShadowingTeXDirs -TargetTeXLiveBinDir $detectedTeXLiveBin)
+        Invoke-SelfElevate `
+            -Reason "System (Machine) PATH contains conflicting TeX distribution ($($shadows -join ', ')) that requires Administrator privileges to place TeX Live ahead of it without uninstalling MiKTeX." `
+            -TargetTeXLiveBinDir $detectedTeXLiveBin
+    }
 
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         throw "git is required on PATH before running setup.ps1."
